@@ -58,7 +58,7 @@ func TestForumLongBodyDiscoveryAndExactUTF8Reconstruction(t *testing.T) {
 		offset = p.NextOffset
 	}
 	if rebuilt != content || b.Messages()[0].Content != content {
-		t.Fatal("body paging changed exact evidence or canonical TUI content")
+		t.Fatal("body paging changed exact evidence or canonical post content")
 	}
 	end, raw := bodyRequest(t, b, "b", map[string]any{"message_id": m.ID, "offset": len(content)})
 	if !end.OK || end.HasMore || end.NextOffset != len(content) || end.Message.Content != "" {

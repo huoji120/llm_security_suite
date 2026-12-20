@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -38,16 +39,48 @@ type ThinkingConfig struct {
 	Type string `yaml:"type" json:"type"`
 }
 
-func validateReasoning(cfg OpenAIConfig, section string) error {
+const (
+	DefaultOutputTokens   = 32 * 1024
+	DefaultContextTokens  = 500 * 1024
+	DeepSeekContextTokens = 1024 * 1024
+	DefaultTemperature    = 1.0
+	CompactPercent        = 80
+)
+
+func ContextWindow(model, endpoint string) int {
+	if strings.Contains(strings.ToLower(model), "deepseek") {
+		return DeepSeekContextTokens
+	}
+	if u, err := url.Parse(endpoint); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "deepseek.com" || strings.HasSuffix(host, ".deepseek.com") {
+			return DeepSeekContextTokens
+		}
+	}
+	return DefaultContextTokens
+}
+
+// NormalizeEffort returns an empty string for an unsupported provider value.
+func NormalizeEffort(value string) string {
+	switch effort := strings.ToLower(strings.TrimSpace(value)); effort {
+	case "min", "minimal":
+		return "minimal"
+	case "low", "medium", "high", "xhigh", "max":
+		return effort
+	default:
+		return ""
+	}
+}
+
+func validateReasoning(cfg *OpenAIConfig, section string) error {
 	if cfg.Thinking != nil && cfg.Thinking.Type != "enabled" {
 		return fmt.Errorf("%s.thinking.type must be enabled; disabled is not supported", section)
 	}
-	switch cfg.ReasoningEffort {
-	case "", "low", "high", "max":
-		return nil
-	default:
-		return fmt.Errorf("%s.reasoning_effort must be low, high or max", section)
+	cfg.ReasoningEffort = NormalizeEffort(cfg.ReasoningEffort)
+	if cfg.ReasoningEffort == "" {
+		return fmt.Errorf("%s.reasoning_effort must be minimal, low, medium, high, xhigh or max", section)
 	}
+	return nil
 }
 
 type PromptConfig struct {
@@ -99,8 +132,8 @@ func Load(path string) (Config, error) {
 	}
 	// Seed required defaults before decoding so explicit zero remains invalid.
 	cfg := Config{
-		OpenAI: OpenAIConfig{MaxContextTokens: 32000, MaxOutputTokens: 4096},
-		Agent:  AgentConfig{CompressAtRatio: 0.75, BudgetHours: 8},
+		OpenAI: OpenAIConfig{MaxOutputTokens: DefaultOutputTokens, Temperature: DefaultTemperature},
+		Agent:  AgentConfig{CompressAtRatio: CompactPercent / 100.0, BudgetHours: 8},
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
@@ -109,28 +142,32 @@ func Load(path string) (Config, error) {
 	if err := document.Decode(&cfg); err != nil {
 		return Config{}, err
 	}
-	// Missing compressor limits inherit from the main model; explicit zero is
-	// an invalid limit, not an instruction to silently substitute a default.
+	// Only missing limits inherit defaults. Explicit zero stays invalid.
 	if len(document.Content) > 0 {
 		root := document.Content[0]
 		for i := 0; i+1 < len(root.Content); i += 2 {
-			if root.Content[i].Value != "compress_openai" {
+			name := root.Content[i].Value
+			if name != "compress_openai" && name != "openai" {
 				continue
+			}
+			model := &cfg.OpenAI
+			if name == "compress_openai" {
+				model = &cfg.CompressOpenAI
 			}
 			section := root.Content[i+1]
 			for j := 0; j+1 < len(section.Content); j += 2 {
 				key := section.Content[j].Value
-				if (key == "max_context_tokens" && cfg.CompressOpenAI.MaxContextTokens <= 0) || (key == "max_output_tokens" && cfg.CompressOpenAI.MaxOutputTokens <= 0) {
-					return Config{}, fmt.Errorf("compress_openai.%s must be positive", key)
+				if (key == "max_context_tokens" && model.MaxContextTokens <= 0) || (key == "max_output_tokens" && model.MaxOutputTokens <= 0) {
+					return Config{}, fmt.Errorf("%s.%s must be positive", name, key)
 				}
 			}
 		}
 	}
 	applyDefaults(&cfg)
-	if err := validateReasoning(cfg.OpenAI, "openai"); err != nil {
+	if err := validateReasoning(&cfg.OpenAI, "openai"); err != nil {
 		return Config{}, err
 	}
-	if err := validateReasoning(cfg.CompressOpenAI, "compress_openai"); err != nil {
+	if err := validateReasoning(&cfg.CompressOpenAI, "compress_openai"); err != nil {
 		return Config{}, err
 	}
 	if _, err := cfg.Agent.BudgetDuration(); err != nil {
@@ -248,6 +285,9 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.OpenAI.Model == "" {
 		cfg.OpenAI.Model = "gpt-4o-mini"
+	}
+	if cfg.OpenAI.MaxContextTokens == 0 {
+		cfg.OpenAI.MaxContextTokens = ContextWindow(cfg.OpenAI.Model, cfg.OpenAI.BaseURL)
 	}
 	if cfg.OpenAI.TopP == 0 {
 		cfg.OpenAI.TopP = 1

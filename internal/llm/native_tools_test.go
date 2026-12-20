@@ -2,18 +2,65 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"code-review-agent/internal/config"
 )
 
 func responseCallEvent(kind, args string) string {
 	return fmt.Sprintf("data: {\"type\":%q,\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_real\",\"call_id\":\"call_real\",\"name\":\"read_file\",\"arguments\":%q}}\n\n", kind, args)
 }
+func TestNativeChatRequiredToolChoice(t *testing.T) {
+	var toolChoice string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ToolChoice string `json:"tool_choice"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		toolChoice = body.ToolChoice
+		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"x","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
+	}))
+	defer server.Close()
+	client := NewOpenAIClient(config.OpenAIConfig{BaseURL: server.URL, Model: "demo", APIInterface: "chat", APIKey: "fixture", TimeoutSeconds: 3})
+	tools := []ToolDefinition{{Type: "function", Name: "x", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	resp, err := client.ChatTools(WithRequiredToolCalls(context.Background()), nil, tools, nil)
+	if err != nil || len(resp.Calls) != 1 || toolChoice != "required" {
+		t.Fatalf("chat reviewer must force required tool call: %q %+v %v", toolChoice, resp, err)
+	}
+}
+
+func TestNativeResponsesToolChoiceOptional(t *testing.T) {
+	var choices []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ToolChoice string `json:"tool_choice"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		choices = append(choices, body.ToolChoice)
+		io.WriteString(w, `{"status":"completed","output":[]}`)
+	}))
+	defer server.Close()
+	client := NewOpenAIClient(config.OpenAIConfig{BaseURL: server.URL, Model: "demo", APIKey: "fixture", TimeoutSeconds: 3})
+	tools := []ToolDefinition{{Type: "function", Name: "x", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	if _, err := client.ChatTools(context.Background(), nil, tools, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ChatTools(WithOptionalToolCalls(context.Background()), nil, tools, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(choices) != 2 || choices[0] != "required" || choices[1] != "auto" {
+		t.Fatal(choices)
+	}
+}
+
 func TestNativeResponsesNeverReleaseInvalidOrUnfinishedCalls(t *testing.T) {
 	start := responseCallEvent("response.output_item.added", "")
 	complete := `data: {"type":"response.completed","response":{"status":"completed"}}` + "\n\n"

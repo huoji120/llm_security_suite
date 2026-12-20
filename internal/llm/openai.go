@@ -25,6 +25,8 @@ const (
 )
 
 type Message struct {
+	// Ephemeral Chat reasoning is never written into JSON checkpoints or logs.
+	Reasoning string `json:"-"`
 	Role      Role   `json:"role,omitempty"`
 	Content   string `json:"content,omitempty"`
 	Type      string `json:"type,omitempty"`
@@ -50,10 +52,12 @@ type FunctionCall struct {
 }
 
 type ToolResponse struct {
-	Content    string
-	Thinking   string
-	Calls      []FunctionCall
-	ResponseID string
+	Compaction     []Message
+	ReasoningItems []Message
+	Content        string
+	Thinking       string
+	Calls          []FunctionCall
+	ResponseID     string
 }
 
 type ToolClient interface {
@@ -448,6 +452,16 @@ func (c *OpenAIClient) Chat(ctx context.Context, messages []Message) (result str
 	return joinAssistantParts(firstNonEmpty(msg.ReasoningContent, msg.Reasoning, msg.ReasoningText), msg.Content), nil
 }
 
+type modelWindowKey struct{}
+
+// WithModelWindow limits a native request to the configured window minus
+// its estimated prompt size, without mutating a client shared by workers.
+func WithModelWindow(ctx context.Context, tokens int) context.Context {
+	return context.WithValue(ctx, modelWindowKey{}, tokens)
+}
+
+var ErrModelWindow = errors.New("estimated prompt exhausts model context window")
+
 // ChatTools uses the provider's native function-call protocol. Tool calls are
 // collected but never inferred from text/reasoning channels.
 func (c *OpenAIClient) ChatTools(ctx context.Context, messages []Message, tools []ToolDefinition, emit func(Delta) error) (result ToolResponse, resultErr error) {
@@ -466,6 +480,23 @@ func (c *OpenAIClient) ChatTools(ctx context.Context, messages []Message, tools 
 	}()
 	if ctx.Err() != nil {
 		return ToolResponse{}, context.Cause(ctx)
+	}
+	if window, _ := ctx.Value(modelWindowKey{}).(int); window > 0 {
+		var input int64
+		if usage != nil {
+			input = usage.input
+		} else {
+			input = EstimateInput(messages, tools)
+		}
+		available := window - int(input)
+		if available <= 0 {
+			return ToolResponse{}, ErrModelWindow
+		}
+		if available < c.cfg.MaxOutputTokens {
+			bounded := *c
+			bounded.cfg.MaxOutputTokens = available
+			c = &bounded
+		}
 	}
 	if c.useResponsesAPI() {
 		return c.responsesTools(ctx, messages, tools, emit)
@@ -797,6 +828,7 @@ type responsesAPIError struct {
 }
 
 type responsesOutputItem struct {
+	opaque    string
 	Type      string                 `json:"type"`
 	Role      string                 `json:"role"`
 	ID        string                 `json:"id"`

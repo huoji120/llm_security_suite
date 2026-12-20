@@ -11,10 +11,13 @@ import (
 // Provider totals may correct an earlier estimate downward. Final closes the
 // request even on cancellation; observers must not discard updates on ctx.Err().
 type UsageUpdate struct {
-	RequestID   uint64
-	TotalTokens int64
-	Estimated   bool
-	Final       bool
+	RequestID                       uint64
+	TotalTokens                     int64
+	InputTokens, OutputTokens       int64
+	InputEstimated, OutputEstimated bool
+	CachedTokens                    *int64
+	Estimated                       bool
+	Final                           bool
 }
 
 type usageKey struct{}
@@ -44,19 +47,23 @@ func beginUsage(ctx context.Context, messages []Message, tools []ToolDefinition)
 	if observer == nil {
 		return ctx, nil
 	}
+	u := &requestUsage{ctx: ctx, observer: observer, input: EstimateInput(messages, tools)}
+	u.update = UsageUpdate{RequestID: atomic.AddUint64(&usageSeq, 1), TotalTokens: u.input, InputTokens: u.input, InputEstimated: true, OutputEstimated: true, Estimated: true}
+	u.observer(u.update)
+	return context.WithValue(ctx, usageRequestKey{}, u), u
+}
+
+func EstimateInput(messages []Message, tools []ToolDefinition) int64 {
 	// UTF-8 bytes / 4, plus approximate message/schema framing. Do not copy
 	// a potentially large retained history merely to estimate its token count.
 	inputBytes := int64(12)
 	for _, msg := range messages {
-		inputBytes += int64(len(msg.Role)) + int64(len(msg.Content)) + int64(len(msg.Type)) + int64(len(msg.CallID)) + int64(len(msg.Name)) + int64(len(msg.Arguments)) + int64(len(msg.ID)) + 16
+		inputBytes += int64(len(msg.Role)) + int64(len(msg.Content)) + int64(len(msg.Reasoning)) + int64(len(msg.Type)) + int64(len(msg.CallID)) + int64(len(msg.Name)) + int64(len(msg.Arguments)) + int64(len(msg.ID)) + 16
 	}
 	for _, tool := range tools {
 		inputBytes += int64(len(tool.Type)) + int64(len(tool.Name)) + int64(len(tool.Description)) + int64(len(tool.Parameters)) + 32
 	}
-	u := &requestUsage{ctx: ctx, observer: observer, input: (inputBytes + 3) / 4}
-	u.update = UsageUpdate{RequestID: atomic.AddUint64(&usageSeq, 1), TotalTokens: u.input, Estimated: true}
-	u.observer(u.update)
-	return context.WithValue(ctx, usageRequestKey{}, u), u
+	return (inputBytes + 3) / 4
 }
 
 func usageFor(ctx context.Context) *requestUsage {
@@ -181,7 +188,7 @@ func (u *requestUsage) supplied(usage *generationUsage) {
 }
 
 func (u *requestUsage) publish(final bool) {
-	total, estimated := u.input+(u.outputBytes+3)/4, true
+	next := UsageUpdate{RequestID: u.update.RequestID, Final: final, InputTokens: u.input, OutputTokens: (u.outputBytes + 3) / 4, InputEstimated: true, OutputEstimated: true}
 	if p := u.provider; p != nil {
 		input, output := p.InputTokens, p.OutputTokens
 		if input == nil {
@@ -191,21 +198,26 @@ func (u *requestUsage) publish(final bool) {
 			output = p.CompletionTokens
 		}
 		if input != nil && *input >= 0 {
-			total = *input + (u.outputBytes+3)/4
-		}
-		if output != nil && *output >= 0 {
-			total = u.input + *output
-			if input != nil && *input >= 0 {
-				total, estimated = *input+*output, false
+			next.InputTokens, next.InputEstimated = *input, false
+			for _, cached := range []*int64{p.InputDetails.CachedTokens, p.PromptDetails.CachedTokens, p.CacheHitTokens, p.CachedTokens} {
+				if cached != nil && *cached >= 0 && *cached <= *input {
+					next.CachedTokens = cached
+					break
+				}
 			}
 		}
-		if p.TotalTokens != nil && *p.TotalTokens >= 0 {
-			total, estimated = *p.TotalTokens, false
+		if output != nil && *output >= 0 {
+			next.OutputTokens, next.OutputEstimated = *output, false
 		}
 	}
-	if final || total != u.update.TotalTokens || estimated != u.update.Estimated {
-		u.update.TotalTokens, u.update.Estimated, u.update.Final = total, estimated, final
-		u.observer(u.update)
+	next.TotalTokens = next.InputTokens + next.OutputTokens
+	next.Estimated = next.InputEstimated || next.OutputEstimated
+	if p := u.provider; p != nil && p.TotalTokens != nil && *p.TotalTokens >= 0 {
+		next.TotalTokens, next.Estimated = *p.TotalTokens, false
+	}
+	if next != u.update {
+		u.update = next
+		u.observer(next)
 	}
 }
 

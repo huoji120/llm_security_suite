@@ -11,7 +11,15 @@ type generationUsage struct {
 	PromptTokens     *int64 `json:"prompt_tokens"`
 	OutputTokens     *int64 `json:"output_tokens"`
 	CompletionTokens *int64 `json:"completion_tokens"`
-	OutputDetails    struct {
+	InputDetails     struct {
+		CachedTokens *int64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	PromptDetails struct {
+		CachedTokens *int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CacheHitTokens *int64 `json:"prompt_cache_hit_tokens"`
+	CachedTokens   *int64 `json:"cached_tokens"`
+	OutputDetails  struct {
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"output_tokens_details"`
 	CompletionDetails struct {

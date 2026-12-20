@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,41 @@ import (
 
 	"code-review-agent/internal/config"
 )
+
+type parallelCallsKey struct{}
+
+// WithParallelToolCalls opts batch-aware consumers into multi-call responses.
+// The consumer still controls validation and execution order.
+func WithParallelToolCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, parallelCallsKey{}, true)
+}
+
+func parallelCalls(ctx context.Context) bool {
+	enabled, _ := ctx.Value(parallelCallsKey{}).(bool)
+	return enabled
+}
+
+type optionalToolCallsKey struct{}
+type requiredToolCallsKey struct{}
+
+// WithOptionalToolCalls allows a text-only response without tool calls.
+func WithOptionalToolCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, optionalToolCallsKey{}, true)
+}
+func optionalToolCalls(ctx context.Context) bool {
+	v, _ := ctx.Value(optionalToolCallsKey{}).(bool)
+	return v
+}
+
+// WithRequiredToolCalls forces at least one native tool call in both
+// Responses and Chat Completions requests.
+func WithRequiredToolCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requiredToolCallsKey{}, true)
+}
+func requiredToolCalls(ctx context.Context) bool {
+	v, _ := ctx.Value(requiredToolCallsKey{}).(bool)
+	return v
+}
 
 func validCall(call FunctionCall) error {
 	if len(call.Arguments) > responsesMaxBytes || len(call.Name) > responsesMaxBytes-len(call.Arguments) {
@@ -52,6 +88,13 @@ func validateToolHistory(messages []Message) error {
 	seen := map[string]bool{}
 	for _, msg := range messages {
 		switch msg.Type {
+		case "compaction", "configuration_update", "reasoning":
+			var item struct {
+				Type string `json:"type"`
+			}
+			if len(pending) != 0 || json.Unmarshal([]byte(msg.Content), &item) != nil || item.Type != msg.Type {
+				return fmt.Errorf("invalid compaction history item")
+			}
 		case "function_call":
 			if err := validCall(FunctionCall{CallID: msg.CallID, Name: msg.Name, Arguments: msg.Arguments}); err != nil {
 				return fmt.Errorf("invalid native history call: %v", err)
@@ -84,6 +127,8 @@ func nativeResponsesInput(messages []Message) []any {
 	input := make([]any, 0, len(messages))
 	for _, msg := range messages {
 		switch msg.Type {
+		case "compaction", "configuration_update", "reasoning":
+			input = append(input, json.RawMessage(msg.Content))
 		case "function_call":
 			item := map[string]any{"type": msg.Type, "call_id": msg.CallID, "name": msg.Name, "arguments": msg.Arguments}
 			if msg.ID != "" {
@@ -116,7 +161,14 @@ func nativeChatInput(messages []Message) []any {
 					continue
 				}
 			}
-			input = append(input, map[string]any{"role": "assistant", "tool_calls": []any{call}})
+			assistant := map[string]any{"role": "assistant", "tool_calls": []any{call}}
+			if msg.Content != "" {
+				assistant["content"] = msg.Content
+			}
+			if msg.Reasoning != "" {
+				assistant["reasoning_content"] = msg.Reasoning
+			}
+			input = append(input, assistant)
 		case "function_call_output":
 			input = append(input, map[string]any{"role": "tool", "tool_call_id": msg.CallID, "content": msg.Content})
 		default:
@@ -124,10 +176,36 @@ func nativeChatInput(messages []Message) []any {
 			if role == RoleTool {
 				role = RoleUser
 			}
-			input = append(input, map[string]any{"role": string(role), "content": msg.Content})
+			item := map[string]any{"role": string(role), "content": msg.Content}
+			if role == RoleAssistant && msg.Reasoning != "" {
+				item["reasoning_content"] = msg.Reasoning
+			}
+			input = append(input, item)
 		}
 	}
 	return input
+}
+
+var ErrContinuationRejected = fmt.Errorf("provider rejected previous_response_id")
+
+func rejectedContinuation(ctx context.Context, code, message string) bool {
+	if _, ok := responsesContinuationFromContext(ctx); !ok {
+		return false
+	}
+	switch strings.ToLower(code) {
+	case "previous_response_not_found", "previous_response_id_not_found", "invalid_previous_response_id", "unsupported_previous_response_id", "previous_response_id_expired":
+		return true
+	}
+	message = strings.ToLower(message)
+	if !strings.Contains(message, "previous_response_id") && !strings.Contains(message, "previous response") {
+		return false
+	}
+	for _, reason := range []string{"not supported", "unsupported", "not found", "unknown parameter", "unrecognized", "does not support", "requires an openai api-key account", "expired", "不支持", "不存在"} {
+		if strings.Contains(message, reason) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *OpenAIClient) nativeRequest(ctx context.Context, path string, payload any) (*http.Response, context.Context, error) {
@@ -156,6 +234,19 @@ func (c *OpenAIClient) nativeRequest(ctx context.Context, path string, payload a
 		body, err := readResponsesBody(resp.Body)
 		if err != nil {
 			return nil, ctx, err
+		}
+		if resp.StatusCode == 400 || resp.StatusCode == 422 || resp.StatusCode == 413 {
+			if e := admissionError("", string(body)); e != nil {
+				return nil, ctx, e
+			}
+		}
+		if path == "/responses" && (resp.StatusCode == 400 || resp.StatusCode == 404 || resp.StatusCode == 422) {
+			var failure struct {
+				Error struct{ Code, Message, Param string } `json:"error"`
+			}
+			if json.Unmarshal(body, &failure) == nil && rejectedContinuation(ctx, failure.Error.Code, failure.Error.Param+" "+failure.Error.Message+" "+failure.Error.Code) {
+				return nil, ctx, ErrContinuationRejected
+			}
 		}
 		return nil, ctx, fmt.Errorf("openai status %d: %s", resp.StatusCode, body)
 	}
@@ -229,10 +320,18 @@ func readNativeBody(body io.Reader, textLimit int) ([]byte, error) {
 
 func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, tools []ToolDefinition, emit func(Delta) error) (ToolResponse, error) {
 	previousResponseID, requestMessages := responsesContinuationInput(ctx, messages)
+	toolChoice := "required"
+	if optionalToolCalls(ctx) {
+		toolChoice = "auto"
+	}
+	if requiredToolCalls(ctx) {
+		toolChoice = "required"
+	}
 	payload := struct {
 		Model              string                 `json:"model"`
 		Input              []any                  `json:"input"`
 		PreviousResponseID string                 `json:"previous_response_id,omitempty"`
+		ContextManagement  []compactionOption     `json:"context_management,omitempty"`
 		Tools              []ToolDefinition       `json:"tools"`
 		ToolChoice         string                 `json:"tool_choice"`
 		ParallelToolCalls  bool                   `json:"parallel_tool_calls"`
@@ -244,7 +343,8 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 		Reasoning          *reasoningOptions      `json:"reasoning,omitempty"`
 	}{
 		Model: c.cfg.Model, Input: nativeResponsesInput(requestMessages), PreviousResponseID: previousResponseID,
-		Tools: tools, ToolChoice: "required", ParallelToolCalls: false, Temperature: c.cfg.Temperature, TopP: c.cfg.TopP,
+		ContextManagement: compactionOptions(ctx),
+		Tools:             tools, ToolChoice: toolChoice, ParallelToolCalls: parallelCalls(ctx), Temperature: c.cfg.Temperature, TopP: c.cfg.TopP,
 		MaxOutputTokens: c.cfg.MaxOutputTokens, Stream: c.cfg.Stream, Thinking: c.cfg.Thinking, Reasoning: c.responseReasoning(),
 	}
 	progress, err := newGenerationTracker(ctx, emit)
@@ -259,7 +359,11 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 	}
 	defer resp.Body.Close()
 	if c.cfg.Stream {
-		return consumeNativeResponses(ctx, resp.Body, progress)
+		result, err := consumeNativeResponses(ctx, resp.Body, progress)
+		if err != nil && isBrokenResponsesStream(err) {
+			return ToolResponse{}, fmt.Errorf("%w: %w", ErrResponsesInterrupted, err)
+		}
+		return result, err
 	}
 	body, err := readNativeBody(resp.Body, progress.textLimit)
 	accountUnreadableBody(ctx, body, err)
@@ -274,6 +378,14 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 		return ToolResponse{}, err
 	}
 	if err := parsed.completed(); err != nil {
+		if len(parsed.Output) == 0 && parsed.Status != "incomplete" {
+			if e := admissionError(parsed.Error.Code, parsed.Error.Message); e != nil {
+				return ToolResponse{}, e
+			}
+		}
+		if len(parsed.Output) == 0 && parsed.Status != "incomplete" && rejectedContinuation(ctx, parsed.Error.Code, parsed.Error.Message) {
+			return ToolResponse{}, ErrContinuationRejected
+		}
 		return ToolResponse{}, err
 	}
 	text := toolText{emit: progress.text, limit: progress.textLimit}
@@ -281,7 +393,11 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 		return ToolResponse{}, err
 	}
 	calls := make([]FunctionCall, 0)
+	var reasoning []Message
 	for _, item := range parsed.Output {
+		if item.Type == "reasoning" && item.opaque != "" {
+			reasoning = append(reasoning, Message{Type: "reasoning", Content: item.opaque})
+		}
 		if item.Type == "function_call" {
 			if item.Status != "" && item.Status != "completed" {
 				return ToolResponse{}, &ToolProtocolError{Kind: "function call did not complete"}
@@ -303,7 +419,81 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 	}
 	result := text.result(calls)
 	result.ResponseID = parsed.ID
+	result.Compaction = compactItems(nil, parsed.Output)
+	result.ReasoningItems = reasoning
 	return result, nil
+}
+
+// Transport truncation can surface as an incomplete SSE JSON event or an
+// interrupted argument stream, not just io.ErrUnexpectedEOF. Do not classify
+// an explicit model length/filter stop or a valid but wrong tool as a drop.
+var ErrResponsesInterrupted = errors.New("Responses stream interrupted")
+
+func isBrokenResponsesStream(err error) bool {
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	var protocol *ToolProtocolError
+	if errors.As(err, &protocol) {
+		switch protocol.Kind {
+		case "invalid Responses event", "invalid arguments delta", "invalid text delta", "incomplete function item", "conflicting function arguments in stream", "conflicting function identity in stream", "argument delta item_id mismatch", "arguments delta after final snapshot", "conflicting text snapshot":
+			return true
+		case "arguments must be a complete JSON object":
+			var syntax *json.SyntaxError
+			return errors.As(err, &syntax) && strings.Contains(syntax.Error(), "unexpected end of JSON input")
+		}
+	}
+	return false
+}
+
+// A proxy may re-encode an already complete string-valued argument object
+// (field order, spaces, escaping). Never accept changed values, duplicate
+// fields, a partial delta, or a coercion of non-string data.
+func sameStringArguments(left, right string) bool {
+	parse := func(raw string) map[string]string {
+		if !json.Valid([]byte(raw)) {
+			return nil
+		}
+		d := json.NewDecoder(strings.NewReader(raw))
+		start, err := d.Token()
+		if err != nil || start != json.Delim('{') {
+			return nil
+		}
+		m := map[string]string{}
+		for d.More() {
+			k, err := d.Token()
+			if err != nil {
+				return nil
+			}
+			key, ok := k.(string)
+			if !ok {
+				return nil
+			}
+			if _, ok = m[key]; ok {
+				return nil
+			}
+			v, err := d.Token()
+			if err != nil {
+				return nil
+			}
+			value, ok := v.(string)
+			if !ok {
+				return nil
+			}
+			m[key] = value
+		}
+		return m
+	}
+	a, b := parse(left), parse(right)
+	if a == nil || b == nil || len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if other, ok := b[k]; !ok || other != v {
+			return false
+		}
+	}
+	return true
 }
 
 type responseCallState struct {
@@ -329,10 +519,16 @@ func (s *responseCallState) merge(item responsesOutputItem, final bool) error {
 	}
 	if final || item.Arguments != "" {
 		previous := s.args.String()
-		if !strings.HasPrefix(item.Arguments, previous) || (s.snapshot && previous != item.Arguments) {
+		// Some gateways omit arguments on repeated terminal items after
+		// function_call_arguments.done. Only reuse a completed snapshot.
+		if final && item.Arguments == "" && s.snapshot && previous != "" {
+			item.Arguments = previous
+		}
+		if strings.HasPrefix(item.Arguments, previous) && (!s.snapshot || previous == item.Arguments) {
+			s.args.WriteString(item.Arguments[len(previous):])
+		} else if !final || !sameStringArguments(previous, item.Arguments) {
 			return &ToolProtocolError{Kind: "conflicting function arguments in stream"}
 		}
-		s.args.WriteString(item.Arguments[len(previous):])
 		s.snapshot = final
 	}
 	if final && item.Status != "" && item.Status != "completed" {
@@ -380,6 +576,9 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 		return text.add(Delta{Thinking: value})
 	}
 	states := map[int]*responseCallState{}
+	var compact []Message
+	var reasoning []Message
+	var reasoningBytes int
 	stateFor := func(index int) (*responseCallState, error) {
 		if index < 0 || index > 1024 {
 			return nil, &ToolProtocolError{Kind: "invalid output_index"}
@@ -443,6 +642,16 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 				return ToolResponse{}, err
 			}
 		case "response.output_item.added", "response.output_item.done":
+			if event.Type == "response.output_item.done" && event.Item.opaque != "" {
+				compact = compactItems(compact, []responsesOutputItem{event.Item})
+				if event.Item.Type == "reasoning" {
+					reasoningBytes += len(event.Item.opaque)
+					if reasoningBytes > responseWireLimit(progress.textLimit) {
+						return ToolResponse{}, fmt.Errorf("reasoning state exceeds response limit")
+					}
+					reasoning = append(reasoning, Message{Type: "reasoning", Content: event.Item.opaque})
+				}
+			}
 			if event.Item.Type != "function_call" {
 				if err := (responsesResponse{Output: []responsesOutputItem{event.Item}}).eachText(func(part responsesPart, d Delta) error {
 					part.Output = event.OutputIndex
@@ -541,12 +750,37 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 			}
 			result := text.result(calls)
 			result.ResponseID = event.Response.ID
+			result.Compaction = compactItems(compact, event.Response.Output)
+			for _, item := range event.Response.Output {
+				if item.Type == "reasoning" && item.opaque != "" {
+					result.ReasoningItems = append(result.ReasoningItems, Message{Type: "reasoning", Content: item.opaque})
+				}
+			}
+			if len(result.ReasoningItems) == 0 {
+				result.ReasoningItems = reasoning
+			}
 			return result, nil
 		case "response.incomplete":
 			return ToolResponse{}, incompleteResponse(event.Response)
 		case "response.failed", "response.cancelled":
+			if event.Type == "response.failed" && len(states) == 0 && len(seen) == 0 && len(event.Response.Output) == 0 && len(compact) == 0 {
+				if e := admissionError(event.Response.Error.Code, event.Response.Error.Message); e != nil {
+					return ToolResponse{}, e
+				}
+			}
+			if event.Type == "response.failed" && len(states) == 0 && len(seen) == 0 && len(event.Response.Output) == 0 && rejectedContinuation(ctx, event.Response.Error.Code, event.Response.Error.Message) {
+				return ToolResponse{}, ErrContinuationRejected
+			}
 			return ToolResponse{}, fmt.Errorf("openai native %s: %s", event.Type, event.Response.failureDetail())
 		case "error", "response.error":
+			if len(states) == 0 && len(seen) == 0 && len(compact) == 0 {
+				if e := admissionError(firstNonEmpty(event.Code, event.Error.Code), firstNonEmpty(event.Message, event.Error.Message)); e != nil {
+					return ToolResponse{}, e
+				}
+			}
+			if len(states) == 0 && len(seen) == 0 && rejectedContinuation(ctx, firstNonEmpty(event.Code, event.Error.Code), firstNonEmpty(event.Message, event.Error.Message)) {
+				return ToolResponse{}, ErrContinuationRejected
+			}
 			return ToolResponse{}, fmt.Errorf("openai native error: %s %s %s", event.Code, event.Error.Code, firstNonEmpty(event.Message, event.Error.Message, "unspecified API error"))
 		}
 	}
@@ -564,10 +798,17 @@ func (c *OpenAIClient) chatCompletionsTools(ctx context.Context, messages []Mess
 	for _, tool := range tools {
 		nativeTools = append(nativeTools, map[string]any{"type": "function", "function": map[string]any{"name": tool.Name, "description": tool.Description, "parameters": tool.Parameters, "strict": tool.Strict}})
 	}
+	toolChoice := ""
+	if requiredToolCalls(ctx) {
+		toolChoice = "required"
+	} else if optionalToolCalls(ctx) {
+		toolChoice = "auto"
+	}
 	payload := struct {
 		Model             string                 `json:"model"`
 		Messages          []any                  `json:"messages"`
 		Tools             []any                  `json:"tools"`
+		ToolChoice        string                 `json:"tool_choice,omitempty"`
 		ParallelToolCalls bool                   `json:"parallel_tool_calls"`
 		Temperature       float64                `json:"temperature"`
 		TopP              float64                `json:"top_p"`
@@ -576,7 +817,7 @@ func (c *OpenAIClient) chatCompletionsTools(ctx context.Context, messages []Mess
 		StreamOptions     *chatStreamOptions     `json:"stream_options,omitempty"`
 		Thinking          *config.ThinkingConfig `json:"thinking,omitempty"`
 		ReasoningEffort   string                 `json:"reasoning_effort,omitempty"`
-	}{c.cfg.Model, nativeChatInput(messages), nativeTools, false, c.cfg.Temperature, c.cfg.TopP, c.cfg.MaxOutputTokens, c.cfg.Stream, nil, c.cfg.Thinking, c.cfg.ReasoningEffort}
+	}{c.cfg.Model, nativeChatInput(messages), nativeTools, toolChoice, parallelCalls(ctx), c.cfg.Temperature, c.cfg.TopP, c.cfg.MaxOutputTokens, c.cfg.Stream, nil, c.cfg.Thinking, c.cfg.ReasoningEffort}
 	if c.cfg.Stream && usageFor(ctx) != nil {
 		payload.StreamOptions = &chatStreamOptions{IncludeUsage: true}
 	}
@@ -612,6 +853,11 @@ func (c *OpenAIClient) chatCompletionsTools(ctx context.Context, messages []Mess
 		}
 	}
 	if parsed.Error.Message != "" || parsed.Error.Code != "" {
+		if len(parsed.Choices) == 0 {
+			if e := admissionError(parsed.Error.Code, parsed.Error.Message); e != nil {
+				return ToolResponse{}, e
+			}
+		}
 		return ToolResponse{}, fmt.Errorf("openai native chat error: %s %s", parsed.Error.Code, parsed.Error.Message)
 	}
 	if len(parsed.Choices) != 1 {
@@ -716,6 +962,11 @@ func consumeNativeChat(ctx context.Context, body io.Reader, progress *generation
 			}
 		}
 		if chunk.Error.Message != "" || chunk.Error.Code != "" {
+			if len(states) == 0 && text.content.Len() == 0 && text.thinking.Len() == 0 && finish == "" {
+				if e := admissionError(chunk.Error.Code, chunk.Error.Message); e != nil {
+					return ToolResponse{}, e
+				}
+			}
 			return ToolResponse{}, fmt.Errorf("openai native chat error: %s %s", chunk.Error.Code, chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
