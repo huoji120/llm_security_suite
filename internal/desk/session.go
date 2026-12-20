@@ -52,16 +52,18 @@ type memberView struct {
 }
 
 type boundary struct {
-	Logged       int           `json:"logged,omitempty"`
-	WaitChildren bool          `json:"wait_children,omitempty"`
-	Pending      *pendingTurn  `json:"pending,omitempty"`
-	MailSeen     []int64       `json:"mail_seen,omitempty"`
-	Focus        string        `json:"focus,omitempty"`
-	Round        int           `json:"round"`
-	History      []llm.Message `json:"messages,omitempty"`
-	NextTrim     int64         `json:"next_trim,omitempty"`
-	Observed     int64         `json:"observed,omitempty"`
-	Retired      []string      `json:"retired_calls,omitempty"`
+	Logged        int           `json:"logged,omitempty"`
+	WaitChildren  bool          `json:"wait_children,omitempty"`
+	GuardianTopic int64         `json:"guardian_topic,omitempty"`
+	GuardianPost  int64         `json:"guardian_post,omitempty"`
+	Pending       *pendingTurn  `json:"pending,omitempty"`
+	MailSeen      []int64       `json:"mail_seen,omitempty"`
+	Focus         string        `json:"focus,omitempty"`
+	Round         int           `json:"round"`
+	History       []llm.Message `json:"messages,omitempty"`
+	NextTrim      int64         `json:"next_trim,omitempty"`
+	Observed      int64         `json:"observed,omitempty"`
+	Retired       []string      `json:"retired_calls,omitempty"`
 }
 type timelineEntry struct {
 	At     int64  `json:"at"`
@@ -237,7 +239,7 @@ func (s *liveSession) commit(i int, r *reviewRun, done bool) {
 			m.State = "waiting"
 		}
 	} else {
-		s.doc.Boundaries[i] = boundary{Logged: c.logged, Round: c.round + 1, History: c.history, NextTrim: c.nextTrim, Observed: c.observed, Retired: c.retired, Focus: c.focus, Pending: c.pending, MailSeen: c.mailSeen, WaitChildren: c.waitChildren}
+		s.doc.Boundaries[i] = boundary{Logged: c.logged, Round: c.round + 1, History: c.history, NextTrim: c.nextTrim, Observed: c.observed, Retired: c.retired, Focus: c.focus, Pending: c.pending, MailSeen: c.mailSeen, WaitChildren: c.waitChildren, GuardianTopic: c.guardianTopic, GuardianPost: c.guardianPost}
 		if i == 0 && c.waitChildren {
 			m.State = "waiting"
 			action = "等待子 Agent 完成"
@@ -372,7 +374,7 @@ func (r *reviewRun) startSession(s wire.Submission) (wire.Assignment, error) {
 		if c.Logged < 0 || c.Logged > len(c.History) {
 			return ack, invalid("历史记录游标无效")
 		}
-		r.sessions[i] = conversation{logged: c.Logged, round: c.Round, history: c.History, nextTrim: c.NextTrim, observed: c.Observed, retired: c.Retired, focus: c.Focus, pending: c.Pending, mailSeen: c.MailSeen, waitChildren: c.WaitChildren}
+		r.sessions[i] = conversation{logged: c.Logged, round: c.Round, history: c.History, nextTrim: c.NextTrim, observed: c.Observed, retired: c.Retired, focus: c.Focus, pending: c.Pending, mailSeen: c.MailSeen, waitChildren: c.WaitChildren, guardianTopic: c.GuardianTopic, guardianPost: c.GuardianPost}
 	}
 	if ack.Completed[1] == doc.Parts {
 		ack.Rounds[0] = r.sessions[0].round

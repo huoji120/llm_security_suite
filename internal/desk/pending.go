@@ -23,7 +23,7 @@ type pendingTurn struct {
 func (a *App) stageSession(run *reviewRun, i int) error {
 	s := run.sessions[i]
 	run.live.mu.Lock()
-	run.live.doc.Boundaries[i] = boundary{Logged: s.logged, Round: s.round, History: s.history, NextTrim: s.nextTrim, Observed: s.observed, Retired: s.retired, Focus: s.focus, Pending: s.pending, MailSeen: s.mailSeen, WaitChildren: s.waitChildren && s.pending == nil}
+	run.live.doc.Boundaries[i] = boundary{Logged: s.logged, Round: s.round, History: s.history, NextTrim: s.nextTrim, Observed: s.observed, Retired: s.retired, Focus: s.focus, Pending: s.pending, MailSeen: s.mailSeen, WaitChildren: s.waitChildren && s.pending == nil, GuardianTopic: s.guardianTopic, GuardianPost: s.guardianPost}
 	run.live.mu.Unlock()
 	return a.saveSessionLocked(run, "running")
 }

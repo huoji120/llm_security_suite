@@ -11,7 +11,7 @@ import (
 // action. Remote calls release the manager lock while awaiting the client.
 // Unlike purely local batches, external Python side effects cannot roll back.
 func (a *App) liveBatch(run *reviewRun, index int, name string, history []llm.Message, calls []llm.FunctionCall, final bool, plan *spawnPlan, delivery forumDelivery) ([]llm.Message, bool, error) {
-	parsed, ok := validateBatch(history, calls, index == 0, plan)
+	parsed, ok := validateBatch(history, calls, index == 0, plan, run.guardian)
 	if !ok {
 		return history, false, llm.ErrToolProtocol
 	}

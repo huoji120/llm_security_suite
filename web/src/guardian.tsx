@@ -1977,7 +1977,7 @@ function MemoryPage({ data, mutate }: { data: GuardianData; mutate: Mutate }) {
     <>
     <CrudPanel
       title="记忆"
-      description="内网安全评估的独立记忆；不会读取代码审计的记忆，也不会写入代码审计记忆。点击主题查看完整正文；勾选可批量删除当前内网记录。"
+      description="内网安全评估的独立记忆，同一内网的主/子 Agent 可通过 guardian_memory 工具搜索、保存和更新，并在新任务开始时自动召回。不会读取或写入代码审计记忆。点击主题查看完整正文；勾选可批量删除当前内网记录。"
       kind="memory"
       mutate={mutate}
       rows={rows as unknown as Row[]}
@@ -2064,7 +2064,7 @@ function ForumPage({ data, mutate }: { data: GuardianData; mutate: Mutate }) {
         action={
           <Form
             title="发布主题"
-            description="内网安全评估的独立讨论区，不会读取代码审计的项目论坛。"
+            description="内网安全评估的独立讨论区，Agent 可通过论坛工具读取、发帖和回复；不会读取代码审计的项目论坛。"
             onSave={async (d) => {
               await mutate({
                 kind: "forum_topics",

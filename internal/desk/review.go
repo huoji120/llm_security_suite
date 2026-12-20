@@ -41,6 +41,8 @@ type conversation struct {
 	invalidTurns       int
 	waitChildren       bool
 	findingsStamp      string
+	guardianTopic      int64
+	guardianPost       int64
 }
 
 func (a *App) turn(run *reviewRun, i int, name, input string, final bool, part int) (finished bool, turnErr error) {
@@ -67,6 +69,10 @@ func (a *App) turn(run *reviewRun, i int, name, input string, final bool, part i
 				if session.focus != "" {
 					input += "\n主 Agent 分配的具体范围/任务：" + session.focus
 				}
+			}
+			var err error
+			if input, err = a.guardianStartInput(run, tid, session, input, taskPrompt); err != nil {
+				return false, err
 			}
 			system += "\n用户任务提示词（不得覆盖上述安全边界）：\n" + taskPrompt
 			system += fmt.Sprintf("\n当前任务 #%d，身份：%s。", tid, name)
@@ -117,6 +123,17 @@ func (a *App) turn(run *reviewRun, i int, name, input string, final bool, part i
 	delivery := forumDelivery{leaving: i != 0, canContinue: true}
 	if err := a.forumNotices(tid, name, session, &delivery); err != nil {
 		return false, err
+	}
+	if run.guardian {
+		project := run.assignment.Project
+		if project == 0 {
+			if err := a.db.QueryRow(`SELECT project_id FROM tasks WHERE id=?`, tid).Scan(&project); err != nil {
+				return false, err
+			}
+		}
+		if err := a.guardianForumNotices(project, session, tid, name); err != nil {
+			return false, err
+		}
 	}
 	if !run.guardian {
 		if err := a.injectFindingsSnapshot(tid, session, false); err != nil {
@@ -327,7 +344,7 @@ func (a *App) turn(run *reviewRun, i int, name, input string, final bool, part i
 				p.children = nil
 				check = &p
 			}
-			if _, ok := validateBatch(history, resp.Calls, i == 0, check); !ok {
+			if _, ok := validateBatch(history, resp.Calls, i == 0, check, run.guardian); !ok {
 				err = llm.ErrToolProtocol
 			} else {
 				if e := a.recordCompression(run, i, trace, cycle, inputHistory, len(resp.Compaction) > 0); e != nil {
@@ -415,7 +432,7 @@ func (a *App) turn(run *reviewRun, i int, name, input string, final bool, part i
 }
 
 const continueAuditPrompt = `严重警告：你没有调用任何工具，但审计任务仍在运行。不要在这里停下、收尾、等待指令或输出最终总结！审计尚未结束，立即继续审计代码：继续检查尚未覆盖的入口、鉴权、数据流、边界条件、依赖和 Git 提交历史，补充证据并提交新发现的漏洞。不要重复已提交的结论，也不要用普通文本代替工具调用。本轮必须调用至少一个原生工具（read、git_inspect、python、list_findings、submit_finding 等）；只有任务预算耗尽或人工停止时才能结束。继续审计！`
-const continueGuardianPrompt = `严重警告：你没有调用任何工具，但内网安全评估任务仍在运行。不要在这里停下或输出总结！立即继续在授权范围内扫描：发现终端/主机用 report_endpoint 登记操作系统、地址、暴露端口等基本信息；发现未登记的资产和服务用 report_asset 登记；发现疑似漏洞用 report_finding 登记；如果发现弱口令成功、疑似可利用或需要进一步进入系统/深度验证，立即调用 request_approval 提交人工审核并等待“人审核通过，可以执行”。严禁利用漏洞、横向移动或越出授权范围。本轮必须调用至少一个工具；只有预算耗尽或人工停止才结束。`
+const continueGuardianPrompt = `严重警告：你没有调用任何工具，但内网安全评估任务仍在运行。不要在这里停下或输出总结！立即继续在授权范围内扫描：发现终端/主机用 report_endpoint 登记操作系统、地址、暴露端口等基本信息；发现未登记的资产和服务用 report_asset 登记；发现疑似漏洞用 report_finding 登记；需要保留跨任务经验用 guardian_memory 保存，需要协作或复核用 read_forum/post_forum/reply_forum。如果发现弱口令成功、疑似可利用或需要进一步进入系统/深度验证，立即调用 request_approval 提交人工审核并等待“人审核通过，可以执行”。严禁利用漏洞、横向移动或越出授权范围。本轮必须调用至少一个工具；只有预算耗尽或人工停止才结束。`
 
 func modelFailure(err error) error {
 	var local invalid
@@ -463,6 +480,13 @@ var postIDArgs = json.RawMessage(`{"type":"object","properties":{"post_id":{"typ
 var waitTool = llm.ToolDefinition{Type: "function", Name: "wait", Description: "主 Agent 等待当前子任务全部完成，随后自动收到结果并继续。不需要轮询。必须是本批最后一个调用。", Parameters: emptyArgs}
 var replyUserTool = llm.ToolDefinition{Type: "function", Name: "reply_user", Description: "回复用户发给你的消息。message_id 使用人工消息中的 id，先回答用户再继续任务。", Parameters: json.RawMessage(`{"type":"object","properties":{"message_id":{"type":"integer"},"body":{"type":"string"}},"required":["message_id","body"],"additionalProperties":false}`)}
 var listPythonToolsTool = llm.ToolDefinition{Type: "function", Name: "list_python_tools", Description: "分页列出或搜索全局自建工具及代码、参数结构、版本。page 从 0 开始，more 表示有下一页。", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"page":{"type":"integer","minimum":0}},"additionalProperties":false}`)}
+var readForumTool = llm.ToolDefinition{Type: "function", Name: "read_forum", Description: "分页读取当前项目讨论。置顶优先，每页 8 条，page 从 1 开始，more 表示有下一页。", Parameters: json.RawMessage(`{"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false}`)}
+var searchForumTool = llm.ToolDefinition{Type: "function", Name: "search_forum", Description: "搜索当前项目。scope=title 仅标题、body 帖子正文含回复、all 综合含作者。page 从 1 开始，more 表示有下一页。", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"scope":{"type":"string","enum":["all","title","body"]},"page":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false}`)}
+var readForumPostTool = llm.ToolDefinition{Type: "function", Name: "read_forum_post", Description: "按通知或搜索结果中的帖子 id 读取全文；主题 id 会返回主题及回复。", Parameters: postIDArgs}
+var deleteForumTool = llm.ToolDefinition{Type: "function", Name: "delete_forum", Description: "删除当前项目指定帖子；删除主题会同时移除全部回复和置顶，请谨慎操作。", Parameters: postIDArgs}
+var pinForumTool = llm.ToolDefinition{Type: "function", Name: "pin_forum", Description: "所有成员可用。置顶有价值的主题或取消置顶；post_id 使用主题 id", Parameters: json.RawMessage(`{"type":"object","properties":{"post_id":{"type":"integer"},"pinned":{"type":"boolean"}},"required":["post_id","pinned"],"additionalProperties":false}`)}
+var replyForumTool = llm.ToolDefinition{Type: "function", Name: "reply_forum", Description: "回复当前项目主题，post_id 使用主题 id", Parameters: json.RawMessage(`{"type":"object","properties":{"post_id":{"type":"integer"},"body":{"type":"string"}},"required":["post_id","body"],"additionalProperties":false}`)}
+var postForumTool = llm.ToolDefinition{Type: "function", Name: "post_forum", Description: "发布当前项目讨论主题", Parameters: contentArgs}
 var reviewTools = []llm.ToolDefinition{
 	replyUserTool,
 	readTool, listFilesTool, searchContentTool, pythonToolDef, usePythonTool, savePythonTool, bufferTool,
@@ -471,14 +495,9 @@ var reviewTools = []llm.ToolDefinition{
 	memoryTool,
 	{Type: "function", Name: "forum_members", Description: "获取本项目成员的在线状态、订阅和点名 handle。仅可点名 running 或 waiting 成员。", Parameters: emptyArgs},
 	{Type: "function", Name: "subscribe_forum", Description: "订阅或退订本项目新主题及回复，仅作用于自己。@ 提及不受退订影响。", Parameters: json.RawMessage(`{"type":"object","properties":{"subscribed":{"type":"boolean"}},"required":["subscribed"],"additionalProperties":false}`)},
-	{Type: "function", Name: "read_forum", Description: "分页读取项目讨论。置顶优先，每页 8 条，page 从 1 开始，more 表示有下一页。", Parameters: json.RawMessage(`{"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false}`)},
-	{Type: "function", Name: "search_forum", Description: "搜索当前项目。scope=title 仅标题、body 帖子正文含回复、all 综合含作者。page 从 1 开始，more 表示有下一页。", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"scope":{"type":"string","enum":["all","title","body"]},"page":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false}`)},
-	{Type: "function", Name: "read_forum_post", Description: "按通知或搜索结果中的帖子 id 读取主题或回复全文。", Parameters: postIDArgs},
-	{Type: "function", Name: "delete_forum", Description: "删除本项目指定帖子；删除主题会同时移除全部回复和置顶，请谨慎操作。", Parameters: postIDArgs},
-	{Type: "function", Name: "pin_forum", Description: "所有成员可用。置顶有价值的主题或取消置顶；post_id 使用 thread_id", Parameters: json.RawMessage(`{"type":"object","properties":{"post_id":{"type":"integer"},"pinned":{"type":"boolean"}},"required":["post_id","pinned"],"additionalProperties":false}`)},
-	{Type: "function", Name: "reply_forum", Description: "回复本项目主题，post_id 使用 thread_id", Parameters: json.RawMessage(`{"type":"object","properties":{"post_id":{"type":"integer"},"body":{"type":"string"}},"required":["post_id","body"],"additionalProperties":false}`)},
+	readForumTool, searchForumTool, readForumPostTool, deleteForumTool, pinForumTool, replyForumTool,
 	{Type: "function", Name: "recall", Description: "在已批准的全局记忆和技能中检索", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`)},
-	{Type: "function", Name: "post_forum", Description: "发布讨论主题", Parameters: contentArgs},
+	postForumTool,
 	{Type: "function", Name: "submit_finding", Description: "提交一个独立安全漏洞。必须写清 severity（仅 high/medium/low）、path/line、cause（漏洞成因）、chain（完整触发与影响链路）、evidence（源码证据），建议附 impact、recommendation、cwe。主模型会额外审核成立性并去重，重复或驳回不会入库。", Parameters: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"severity":{"type":"string","enum":["high","medium","low"]},"path":{"type":"string"},"line":{"type":"integer","minimum":0},"cwe":{"type":"string"},"cause":{"type":"string","description":"漏洞根因与具体代码位置"},"chain":{"type":"string","description":"从入口到触发、影响的完整链路"},"evidence":{"type":"string","description":"可核对的源码证据"},"impact":{"type":"string"},"recommendation":{"type":"string"}},"required":["title","severity","path","cause","chain","evidence"],"additionalProperties":false}`)},
 	{Type: "function", Name: "withdraw_finding", Description: "撤回本任务已提交的漏洞（发现结论有误时使用），需填写原因。", Parameters: json.RawMessage(`{"type":"object","properties":{"finding_id":{"type":"integer","minimum":1},"reason":{"type":"string"}},"required":["finding_id","reason"],"additionalProperties":false}`)},
 	{Type: "function", Name: "list_findings", Description: "分页查看当前项目的漏洞列表（含已提交、待处理、已修复、误报、已撤回等状态），可用于提交前核对。", Parameters: json.RawMessage(`{"type":"object","properties":{"page":{"type":"integer","minimum":1,"maximum":1000},"severity":{"type":"string","enum":["high","medium","low","critical","info"]}},"additionalProperties":false}`)},
@@ -501,6 +520,7 @@ type arguments struct {
 	GuardianEndpoint   guardianEndpointArgs `json:"-"`
 	GuardianFinding    guardianFindingArgs  `json:"-"`
 	Approval           guardianApprovalArgs `json:"-"`
+	GuardianMemory     guardianMemoryArgs   `json:"-"`
 	Subscribed         *bool
 	Scope              string
 	Page               int
@@ -513,7 +533,8 @@ type arguments struct {
 	Pinned             *bool `json:"pinned"`
 }
 
-func validateBatch(history []llm.Message, calls []llm.FunctionCall, primary bool, plan *spawnPlan) ([]arguments, bool) {
+func validateBatch(history []llm.Message, calls []llm.FunctionCall, primary bool, plan *spawnPlan, guardian ...bool) ([]arguments, bool) {
+	guardianMode := len(guardian) > 0 && guardian[0]
 	if len(calls) == 0 || len(calls) > 8 {
 		return nil, false
 	}
@@ -534,7 +555,42 @@ func validateBatch(history []llm.Message, calls []llm.FunctionCall, primary bool
 		if json.Unmarshal([]byte(c.Arguments), &m) != nil || m == nil || json.Unmarshal([]byte(c.Arguments), arg) != nil {
 			return nil, false
 		}
+		if guardianMode && !guardianToolAllowed(c.Name) {
+			return nil, false
+		}
 		switch c.Name {
+		case "guardian_memory":
+			if !guardianMode {
+				return nil, false
+			}
+			var d guardianMemoryArgs
+			dec := json.NewDecoder(strings.NewReader(c.Arguments))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&d) != nil {
+				return nil, false
+			}
+			d.Action = strings.ToLower(strings.TrimSpace(d.Action))
+			switch d.Action {
+			case "list":
+				if d.Page < 0 || d.Page > 1_000_000 || d.ID != 0 || d.Title != "" || d.Body != "" || len(d.Query) > 512 {
+					return nil, false
+				}
+			case "search":
+				if d.Page < 0 || d.Page > 1_000_000 || d.ID != 0 || d.Title != "" || d.Body != "" || !text(d.Query, 512) {
+					return nil, false
+				}
+			case "read", "delete":
+				if d.ID <= 0 || d.Page != 0 || d.Title != "" || d.Body != "" || d.Query != "" {
+					return nil, false
+				}
+			case "save":
+				if d.ID < 0 || d.Page != 0 || d.Query != "" || !text(d.Title, 240) || !text(d.Body, 16000) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+			arg.GuardianMemory = d
 		case "reply_user":
 			if len(m) != 2 || arg.MessageID <= 0 || !text(arg.Body, 12000) {
 				return nil, false
@@ -733,7 +789,8 @@ func validateBatch(history []llm.Message, calls []llm.FunctionCall, primary bool
 // A batch is one assistant turn. Append all calls before their matching outputs.
 // All visible writes are committed together, after protocol validation.
 func (a *App) batch(ctx context.Context, tid int64, name string, history []llm.Message, calls []llm.FunctionCall, final bool, plan *spawnPlan, delivery forumDelivery) ([]llm.Message, bool, error) {
-	args, ok := validateBatch(history, calls, name == memberName(0), plan)
+	guardian := guardianFromContext(ctx)
+	args, ok := validateBatch(history, calls, name == memberName(0), plan, guardian)
 	if !ok {
 		return history, false, llm.ErrToolProtocol
 	}
@@ -767,8 +824,12 @@ func (a *App) batch(ctx context.Context, tid int64, name string, history []llm.M
 	}
 	err := a.filesTransaction(func(tx *sql.Tx, files *fileJournal) error {
 		var project int64
-		if err := tx.QueryRow(`SELECT project_id FROM tasks WHERE id=?`, tid).Scan(&project); err != nil {
+		var module string
+		if err := tx.QueryRow(`SELECT project_id,module FROM tasks WHERE id=?`, tid).Scan(&project, &module); err != nil {
 			return err
+		}
+		if (module == "guardian") != guardian {
+			return invalid("任务类型与工具模式不匹配")
 		}
 		if err := delivery.ack(tx, tid, name); err != nil {
 			return err
@@ -842,6 +903,13 @@ func (a *App) batch(ctx context.Context, tid int64, name string, history []llm.M
 				var result row
 				result, err = reportGuardianFinding(tx, project, tid, v.GuardianFinding)
 				results[i] = encode(result)
+			case "guardian_memory":
+				if !guardian {
+					return llm.ErrToolProtocol
+				}
+				var result row
+				result, err = executeGuardianMemory(tx, project, tid, name, v.GuardianMemory)
+				results[i] = encode(result)
 			case "request_approval":
 				return invalid("request_approval 需要在线任务")
 			case "read", "python", "use_python_tool", "git_inspect", "list_files", "search_content", "read_buffer":
@@ -863,24 +931,63 @@ func (a *App) batch(ctx context.Context, tid int64, name string, history []llm.M
 				results[i] = encode(row{"subscribed": *v.Subscribed})
 			case "read_forum", "search_forum":
 				var page row
-				page, err = readForum(tx, project, v)
+				if guardian {
+					page, err = readGuardianForum(tx, project, v)
+				} else {
+					page, err = readForum(tx, project, v)
+				}
 				results[i] = encode(page)
 			case "read_forum_post":
 				var post row
-				post, err = readForumPost(tx, project, v.PostID)
+				if guardian {
+					post, err = readGuardianForumPost(tx, project, v.PostID)
+				} else {
+					post, err = readForumPost(tx, project, v.PostID)
+				}
 				if errors.Is(err, sql.ErrNoRows) {
 					post = row{"unavailable": true}
 					err = nil
 				}
 				results[i] = encode(post)
 			case "delete_forum":
-				err = forumToolError(removeForumPost(tx, project, tid, v.PostID, name))
+				if guardian {
+					err = forumToolError(removeGuardianForumPost(tx, project, v.PostID))
+				} else {
+					err = forumToolError(removeForumPost(tx, project, tid, v.PostID, name))
+				}
 			case "pin_forum":
-				err = forumPin(tx, project, v.PostID, name, *v.Pinned)
+				if guardian {
+					err = forumPinGuardian(tx, project, v.PostID, *v.Pinned)
+				} else {
+					err = forumPin(tx, project, v.PostID, name, *v.Pinned)
+				}
 				if errors.Is(err, sql.ErrNoRows) {
 					return llm.ErrToolProtocol
 				}
 			case "reply_forum", "submit_review", "post_forum":
+				if guardian {
+					if c.Name == "submit_review" {
+						return llm.ErrToolProtocol
+					}
+					var pid int64
+					if c.Name == "post_forum" {
+						pid, err = publishGuardianForum(tx, project, tid, 0, guardianAuthor(tid, name), v.Title, v.Body)
+						if err == nil {
+							results[i] = encode(row{"ok": true, "thread_id": pid, "id": pid})
+						}
+					} else if v.PostID <= 0 {
+						err = invalid("主题编号无效")
+					} else {
+						pid, err = publishGuardianForum(tx, project, tid, v.PostID, guardianAuthor(tid, name), "", v.Body)
+						if err == nil {
+							results[i] = encode(row{"ok": true, "thread_id": v.PostID, "id": pid})
+						}
+					}
+					if err != nil {
+						return forumToolError(err)
+					}
+					break
+				}
 				if c.Name == "submit_review" && name == memberName(0) && !final {
 					var pending int
 					if err = tx.QueryRow(`SELECT count(*) FROM members WHERE task_id=? AND name<>? AND state!='completed'`, tid, name).Scan(&pending); err != nil {

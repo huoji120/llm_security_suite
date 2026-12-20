@@ -339,6 +339,9 @@ func (a *App) assignLocked(cid int64, catalog []wire.Source, directoryAPI bool) 
 			return e
 		}}
 		run.ctx = context.WithValue(llm.WithParallelToolCalls(ctx), meterKey{}, run.meter)
+		if run.guardian {
+			run.ctx = withGuardianContext(run.ctx)
+		}
 		if restore && (run.live.doc.TrimThreshold != percentTokens(run.window, policy.TrimPercent) || run.live.doc.TrimInterval != percentTokens(run.window, policy.TrimInterval)) {
 			for i := range run.live.doc.Boundaries {
 				run.live.doc.Boundaries[i].NextTrim = 0

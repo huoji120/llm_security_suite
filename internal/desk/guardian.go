@@ -590,8 +590,16 @@ func (a *App) guardianSave(kind, table string, id, requestedProject int64, raw j
 				return changed(tx.Exec(`UPDATE guardian_forum_topics SET project_id=?,title=?,body=?,author=?,pinned=?,locked=?,updated=unixepoch() WHERE id=? AND project_id=?`,
 					projectID, v.Title, strings.TrimSpace(v.Body), v.Author, gbool(v.Pinned), gbool(v.Locked), id, projectID))
 			}
-			return tx.QueryRow(`INSERT INTO guardian_forum_topics(id,project_id,title,body,author,pinned,locked) VALUES(`+nextRecordID("guardian_forum_topics")+`,?,?,?,?,?,?) RETURNING id`,
-				projectID, v.Title, strings.TrimSpace(v.Body), v.Author, gbool(v.Pinned), gbool(v.Locked)).Scan(&id)
+			topicID, err := nextGuardianForumID(tx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO guardian_forum_topics(id,project_id,title,body,author,pinned,locked) VALUES(?,?,?,?,?,?,?)`,
+				topicID, projectID, v.Title, strings.TrimSpace(v.Body), v.Author, gbool(v.Pinned), gbool(v.Locked)); err != nil {
+				return err
+			}
+			id = topicID
+			return nil
 		case "forum_posts":
 			var v gPost
 			if err := decodeGuardianData(raw, &v); err != nil {
@@ -617,10 +625,15 @@ func (a *App) guardianSave(kind, table string, id, requestedProject int64, raw j
 					return err
 				}
 			} else {
-				if err := tx.QueryRow(`INSERT INTO guardian_forum_posts(id,topic_id,author,body) VALUES(`+nextRecordID("guardian_forum_posts")+`,?,?,?) RETURNING id`,
-					v.TopicID, v.Author, strings.TrimSpace(v.Body)).Scan(&id); err != nil {
+				postID, err := nextGuardianForumID(tx)
+				if err != nil {
 					return err
 				}
+				if _, err := tx.Exec(`INSERT INTO guardian_forum_posts(id,topic_id,author,body) VALUES(?,?,?,?)`,
+					postID, v.TopicID, v.Author, strings.TrimSpace(v.Body)); err != nil {
+					return err
+				}
+				id = postID
 			}
 			_, err := tx.Exec(`UPDATE guardian_forum_topics SET updated=unixepoch() WHERE id=?`, v.TopicID)
 			return err

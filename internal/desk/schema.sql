@@ -181,6 +181,8 @@ CREATE TABLE IF NOT EXISTS guardian_forum_posts(
  body TEXT NOT NULL, created INTEGER DEFAULT(unixepoch())
 );
 CREATE INDEX IF NOT EXISTS guardian_forum_replies ON guardian_forum_posts(topic_id,id);
+CREATE INDEX IF NOT EXISTS guardian_memory_project ON guardian_memory(project_id,updated DESC,id DESC);
+CREATE INDEX IF NOT EXISTS guardian_forum_project ON guardian_forum_topics(project_id,pinned DESC,updated DESC,id DESC);
 CREATE TABLE IF NOT EXISTS guardian_approvals(
  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks, member TEXT NOT NULL, call_id TEXT NOT NULL,
  target TEXT NOT NULL, finding TEXT NOT NULL, plan TEXT NOT NULL, risk TEXT NOT NULL DEFAULT '',
