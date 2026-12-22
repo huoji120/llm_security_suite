@@ -76,7 +76,7 @@ func (g Repo) Fetch(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if _, err := g.run(ctx, 4096, "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", "--", g.Source, "+refs/heads/"+g.Branch+":refs/heads/review"); err != nil {
+	if _, err := g.run(ctx, 4096, "fetch", "--no-tags", "--no-recurse-submodules", "--update-shallow", "--quiet", "--", g.Source, "+refs/heads/"+g.Branch+":refs/heads/review"); err != nil {
 		return "", err
 	}
 	out, err := g.run(ctx, 128, "rev-parse", "refs/heads/review")
