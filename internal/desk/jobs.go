@@ -17,9 +17,10 @@ import (
 // Zero explicitly disables a budget. Omitted or null values must not
 // silently remove the limits on a billable task.
 type settings struct {
-	Minutes *int
-	Tokens  *int64
-	Calls   *int
+	Minutes  *int
+	Tokens   *int64
+	Calls    *int
+	Infinite *bool `json:"infinite"`
 }
 type job struct {
 	settings
@@ -73,6 +74,10 @@ func (a *App) create(r *http.Request) (any, error) {
 	if j.Kind == "snapshot" {
 		j.SHA = ""
 	}
+	if j.Infinite == nil {
+		finite := false
+		j.Infinite = &finite
+	}
 	var tid int64
 	err := transaction(a.db, func(tx *sql.Tx) error { var err error; tid, err = enqueue(tx, j, "manual"); return err })
 	return row{"id": tid}, err
@@ -86,7 +91,8 @@ func enqueue(tx *sql.Tx, j job, origin string) (int64, error) {
 	var limit int
 	var projectCalls int
 	var allowed string
-	err := tx.QueryRow(`SELECT p.client_id,p.source_type,m.key_env,m.api_key!='',p.model_id,p.agents,p.agent_models,p.calls_limit FROM projects p JOIN online_projects o ON o.id=p.id JOIN models m ON m.id=p.model_id JOIN clients c ON c.id=p.client_id AND c.remote_api AND c.conversation_api WHERE p.id=?`, j.ProjectID).Scan(&cid, &typ, &env, &hasKey, &mid, &limit, &allowed, &projectCalls)
+	var projectInfinite bool
+	err := tx.QueryRow(`SELECT p.client_id,p.source_type,m.key_env,m.api_key!='',p.model_id,p.agents,p.agent_models,p.calls_limit,p.infinite FROM projects p JOIN online_projects o ON o.id=p.id JOIN models m ON m.id=p.model_id JOIN clients c ON c.id=p.client_id AND c.remote_api AND c.conversation_api WHERE p.id=?`, j.ProjectID).Scan(&cid, &typ, &env, &hasKey, &mid, &limit, &allowed, &projectCalls, &projectInfinite)
 	if err == sql.ErrNoRows {
 		return 0, invalid("请配置主 Agent，并确认客户端已更新、在线且项目来源可用")
 	}
@@ -103,7 +109,11 @@ func enqueue(tx *sql.Tx, j job, origin string) (int64, error) {
 	if j.Calls != nil {
 		calls = *j.Calls
 	}
-	err = tx.QueryRow(`INSERT INTO tasks(id,project_id,model_id,module,kind,sha,origin,agents,agent_models,minutes,tokens,calls_limit,client_id,source_type,prompt_id,prompt_text) VALUES(`+nextRecordID("tasks")+`,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT MAX(id) FROM prompts WHERE scope='code'),?) ON CONFLICT DO NOTHING RETURNING id`, j.ProjectID, mid, j.Module, j.Kind, j.SHA, origin, limit, allowed, j.Minutes, j.Tokens, calls, cid, typ, j.Prompt).Scan(&tid)
+	infinite := projectInfinite
+	if j.Infinite != nil {
+		infinite = *j.Infinite
+	}
+	err = tx.QueryRow(`INSERT INTO tasks(id,project_id,model_id,module,kind,sha,origin,agents,agent_models,minutes,tokens,calls_limit,client_id,source_type,prompt_id,prompt_text,infinite) VALUES(`+nextRecordID("tasks")+`,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT MAX(id) FROM prompts WHERE scope='code'),?,?) ON CONFLICT DO NOTHING RETURNING id`, j.ProjectID, mid, j.Module, j.Kind, j.SHA, origin, limit, allowed, j.Minutes, j.Tokens, calls, cid, typ, j.Prompt, infinite).Scan(&tid)
 	if errors.Is(err, sql.ErrNoRows) && origin != "manual" {
 		err = tx.QueryRow(`SELECT id FROM tasks WHERE project_id=? AND sha=? AND origin!='manual'`, j.ProjectID, j.SHA).Scan(&tid)
 	}

@@ -99,5 +99,5 @@ func (a *App) resumeTask(r *http.Request) (any, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return true, changed(a.db.Exec(`UPDATE tasks SET state='queued',finished=NULL,detail='',minutes=?,tokens=? WHERE id=? AND state='paused' AND session_hash='' AND started IS NULL`, v.Minutes, v.Tokens, id(r)))
+	return true, changed(a.db.Exec(`UPDATE tasks SET state='queued',finished=NULL,detail='',minutes=?,tokens=?,infinite=coalesce(?,infinite) WHERE id=? AND state='paused' AND session_hash='' AND started IS NULL`, v.Minutes, v.Tokens, optionalBool(v.Infinite), id(r)))
 }

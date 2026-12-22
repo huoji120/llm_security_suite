@@ -38,6 +38,7 @@ type reviewRun struct {
 	childDone     map[int]chan struct{}
 	sessions      []conversation
 	remote        *remoteQueue
+	infinite      bool
 }
 
 func (a *App) WorkerHandler() http.Handler {
@@ -165,6 +166,12 @@ func (a *App) recordLocked(cid int64, s wire.Submission) (wire.Assignment, error
 		return w, err
 	}
 	if run == nil || run.task != s.Task {
+		if s.Event == "finish" && s.Task > 0 {
+			var state string
+			if e := a.db.QueryRow(`SELECT state FROM tasks WHERE id=? AND client_id=?`, s.Task, cid).Scan(&state); e == nil && state == "completed" {
+				return empty, nil
+			}
+		}
 		return empty, errStale
 	}
 	if run.ctx.Err() != nil {
@@ -221,7 +228,8 @@ func (a *App) recordLocked(cid int64, s wire.Submission) (wire.Assignment, error
 func (a *App) assignLocked(cid int64, catalog []wire.Source, directoryAPI bool) (wire.Assignment, error) {
 	var w wire.Assignment
 	var mid, limit, callsLimit, callsUsed int64
-	err := a.db.QueryRow(`SELECT t.id,p.id,p.source,p.source_type,p.branch,p.directory,t.kind,t.sha,t.agents,t.minutes,t.model_id,t.tokens,t.calls_limit,t.calls_used FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.client_id=? AND p.client_id=t.client_id ORDER BY t.id LIMIT 1`, cid).Scan(&w.Task, &w.Project, &w.Source.Name, &w.Source.Type, &w.Source.Branch, &w.Source.Directory, &w.Kind, &w.SHA, &w.Agents, &w.Minutes, &mid, &limit, &callsLimit, &callsUsed)
+	var infinite bool
+	err := a.db.QueryRow(`SELECT t.id,p.id,p.source,p.source_type,p.branch,p.directory,t.kind,t.sha,t.agents,t.minutes,t.model_id,t.tokens,t.calls_limit,t.calls_used,t.infinite FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.state='queued' AND t.client_id=? AND p.client_id=t.client_id ORDER BY t.id LIMIT 1`, cid).Scan(&w.Task, &w.Project, &w.Source.Name, &w.Source.Type, &w.Source.Branch, &w.Source.Directory, &w.Kind, &w.SHA, &w.Agents, &w.Minutes, &mid, &limit, &callsLimit, &callsUsed, &infinite)
 	if err == sql.ErrNoRows {
 		w.Kind = "poll"
 		w.Minutes = 3
@@ -319,7 +327,7 @@ func (a *App) assignLocked(cid int64, catalog []wire.Source, directoryAPI bool) 
 		}
 	}
 	ctx, cancel := budgetContext(a.ctx, w.Minutes)
-	run := &reviewRun{task: w.Task, assignment: w, ctx: ctx, cancel: cancel, guardian: w.Source.Type == "network", remote: &remoteQueue{pending: map[string]*remoteWork{}}}
+	run := &reviewRun{task: w.Task, assignment: w, ctx: ctx, cancel: cancel, guardian: w.Source.Type == "network", remote: &remoteQueue{pending: map[string]*remoteWork{}}, infinite: infinite}
 	if w.Task > 0 {
 		run.live = snapshot
 		run.clientID = cid
@@ -339,6 +347,7 @@ func (a *App) assignLocked(cid int64, catalog []wire.Source, directoryAPI bool) 
 			return e
 		}}
 		run.ctx = context.WithValue(llm.WithParallelToolCalls(ctx), meterKey{}, run.meter)
+		run.ctx = withInfinite(run.ctx, run.infinite)
 		if run.guardian {
 			run.ctx = withGuardianContext(run.ctx)
 		}
@@ -444,7 +453,14 @@ func (a *App) prepareLocked(cid int64, s wire.Submission, reply *wire.Assignment
 			}
 			return a.failLocked(cid, run, err)
 		}
-		reply.More = !done
+		if done {
+			if e := a.endLocked(cid, "completed", "模型已完成审计"); e != nil {
+				return e
+			}
+			reply.More = false
+			return nil
+		}
+		reply.More = true
 		return nil
 	}, nil
 }
@@ -461,6 +477,11 @@ func (a *App) endLocked(cid int64, state, detail string) error {
 	a.releaseLocked(cid)
 	if r.task == 0 {
 		return nil
+	}
+	if r.live != nil && state == "completed" {
+		r.live.mu.Lock()
+		r.live.doc.SummaryDone = true
+		r.live.mu.Unlock()
 	}
 	if err := a.saveSessionLocked(r, state); err != nil {
 		state = "failed"
@@ -517,6 +538,7 @@ func (a *App) expire() {
 		}
 		a.mu.Lock()
 		_, _ = a.db.Exec(`DELETE FROM receipt WHERE received<unixepoch()-125`)
+		a.scheduleDueLocked()
 		for cid, r := range a.runs {
 			if r.ctx.Err() != nil {
 				_ = a.failLocked(cid, r, context.Cause(r.ctx))

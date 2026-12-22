@@ -125,7 +125,7 @@ func TestRemoteReadPythonAndBuffer(t *testing.T) {
 				t.Fatal(err)
 			}
 			request(t, a, "projects", row{"client_id": 1, "name": "test", "source": "src", "source_type": "local", "team": row{"model_id": 1, "agents": 1}}, 200)
-			request(t, a, "tasks", row{"project_id": 1, "module": "review", "kind": "snapshot", "minutes": 0, "tokens": 0}, 200)
+			request(t, a, "tasks", row{"project_id": 1, "module": "review", "kind": "snapshot", "minutes": 0, "tokens": 0, "infinite": true}, 200)
 			_ = c.Cycle(context.Background())
 			doc := request(t, a, "tasks/1", nil, 200)
 			if n != 7 || doc["task"].([]any)[0].(row)["state"] != "paused" {

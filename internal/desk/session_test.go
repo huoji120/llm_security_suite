@@ -211,7 +211,7 @@ func TestReviewSessionContinuation(t *testing.T) {
 			}
 			post("models", row{"model": "fixture", "name": "Fixture", "protocol": protocol, "endpoint": model.URL, "key": "secret-fixture", "effort": "high", "stream": mode == "sse", "continuation": mode != "off", "max_output_tokens": 500, "max_context_tokens": 32000, "temperature": 0, "top_p": 0.8})
 			post("projects/1/agents", row{"model_id": 1, "agents": 1})
-			post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 5, "tokens": 100000})
+			post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 5, "tokens": 100000, "infinite": true})
 			path := "sessions/web/review-1.json"
 			// A data directory equal to the working directory must not list
 			// native snapshots twice as legacy sessions.

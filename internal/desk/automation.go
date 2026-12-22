@@ -10,20 +10,40 @@ import (
 	"code-review-agent/internal/repository"
 )
 
+func optionalBool(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+func optionalInt(v *int) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
 func (a *App) automation(r *http.Request) (any, error) {
 	var v struct {
 		settings
 		Interval         int
+		Schedule         *int  `json:"schedule"`
+		AutoUpdate       *bool `json:"auto_update"`
 		Reset, DisableCI bool
 	}
-	if decode(r, &v) != nil || !v.valid() || v.Interval < 0 || v.Interval > 43200 {
+	if decode(r, &v) != nil || !v.valid() || v.Interval < 0 || v.Interval > 43200 || v.Schedule != nil && (*v.Schedule < 0 || *v.Schedule > 43200) {
 		return nil, invalid("自动任务配置无效")
 	}
 	calls := 10000
 	if v.Calls != nil {
 		calls = *v.Calls
 	}
-	return true, changed(a.db.Exec(`UPDATE projects SET minutes=?,tokens=?,calls_limit=?,interval=?,next_poll=0,sync_error='',cursor=CASE WHEN ? THEN '' ELSE cursor END,ci_hash=CASE WHEN ? THEN NULL ELSE ci_hash END WHERE id=? AND source_type='git' AND model_id IS NOT NULL`, v.Minutes, v.Tokens, calls, v.Interval, v.Reset, v.DisableCI, id(r)))
+	scheduled := v.Schedule != nil
+	return true, changed(a.db.Exec(`UPDATE projects SET minutes=?,tokens=?,calls_limit=?,interval=?,
+ infinite=coalesce(?,infinite),schedule_minutes=coalesce(?,schedule_minutes),auto_update=coalesce(?,auto_update),
+ next_schedule=CASE WHEN ? THEN 0 ELSE next_schedule END,schedule_error=CASE WHEN ? THEN '' ELSE schedule_error END,
+ next_poll=0,sync_error='',cursor=CASE WHEN ? THEN '' ELSE cursor END,ci_hash=CASE WHEN ? THEN NULL ELSE ci_hash END
+ WHERE id=? AND source_type IN ('git','local') AND model_id IS NOT NULL`,
+		v.Minutes, v.Tokens, calls, v.Interval, optionalBool(v.Infinite), optionalInt(v.Schedule), optionalBool(v.AutoUpdate), scheduled, scheduled, v.Reset, v.DisableCI, id(r)))
 }
 func (a *App) rotate(r *http.Request) (any, error) {
 	key := token()

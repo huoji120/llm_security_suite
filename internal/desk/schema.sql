@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS receipt(
 CREATE TABLE IF NOT EXISTS projects(
  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, source TEXT NOT NULL, branch TEXT NOT NULL,
  model_id INTEGER REFERENCES models, agents INTEGER DEFAULT 2, minutes INTEGER DEFAULT 30, tokens INTEGER DEFAULT 100000,
- calls_limit INTEGER DEFAULT 10000, interval INTEGER DEFAULT 0, next_poll INTEGER DEFAULT 0, cursor TEXT DEFAULT '', sync_error TEXT DEFAULT '', ci_hash BLOB
+ calls_limit INTEGER DEFAULT 10000, interval INTEGER DEFAULT 0, next_poll INTEGER DEFAULT 0, cursor TEXT DEFAULT '', sync_error TEXT DEFAULT '', ci_hash BLOB,
+ infinite INTEGER NOT NULL DEFAULT 0, schedule_minutes INTEGER NOT NULL DEFAULT 0, next_schedule INTEGER NOT NULL DEFAULT 0,
+ schedule_error TEXT NOT NULL DEFAULT '', auto_update INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS prompts(
  id INTEGER PRIMARY KEY, body TEXT NOT NULL, origin TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'code', created INTEGER DEFAULT(unixepoch())
@@ -51,9 +53,10 @@ CREATE TABLE IF NOT EXISTS tasks(
  module TEXT NOT NULL,kind TEXT NOT NULL,sha TEXT NOT NULL,origin TEXT NOT NULL,
  prompt_id INTEGER NOT NULL REFERENCES prompts,prompt_text TEXT NOT NULL DEFAULT '',
  agents INTEGER NOT NULL,minutes INTEGER NOT NULL,tokens INTEGER NOT NULL,calls_limit INTEGER NOT NULL DEFAULT 10000,calls_used INTEGER NOT NULL DEFAULT 0,used INTEGER DEFAULT 0,
- state TEXT DEFAULT 'queued',detail TEXT DEFAULT '',created INTEGER DEFAULT(unixepoch()),started INTEGER,finished INTEGER
+ state TEXT DEFAULT 'queued',detail TEXT DEFAULT '',created INTEGER DEFAULT(unixepoch()),started INTEGER,finished INTEGER,
+ infinite INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX IF NOT EXISTS auto_commit ON tasks(project_id,sha) WHERE origin!='manual';
+CREATE UNIQUE INDEX IF NOT EXISTS auto_commit ON tasks(project_id,sha) WHERE origin!='manual' AND kind='commit';
 CREATE INDEX IF NOT EXISTS queue ON tasks(state,id);
 CREATE TABLE IF NOT EXISTS members(
  task_id INTEGER REFERENCES tasks, name TEXT NOT NULL, state TEXT NOT NULL, completed INTEGER DEFAULT 0,

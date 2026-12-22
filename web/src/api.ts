@@ -48,6 +48,11 @@ export type Budget = {
 };
 export type Project = Budget & {
   calls_limit: number;
+  infinite: number;
+  schedule_minutes: number;
+  next_schedule: number;
+  schedule_error: string;
+  auto_update: number;
   directory: number;
   agent_models: number[];
   client_id: number | null;
@@ -70,6 +75,7 @@ export type FindingCounts = Partial<
   Record<"critical" | "high" | "medium" | "low" | "info", number>
 >;
 export type Task = Budget & {
+  infinite: number;
   session_hash?: string;
   source_type: "git" | "local" | "network";
   client_id: number | null;

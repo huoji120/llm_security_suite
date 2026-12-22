@@ -238,7 +238,7 @@ func (a *App) saveProject(pid int64, p projectBinding) (any, error) {
 			}
 			return nil
 		}
-		return changed(tx.Exec(`UPDATE projects SET source=?,branch=?,source_type=?,client_id=?,directory=?,cursor='',sync_error='',interval=0,ci_hash=NULL WHERE id=? AND NOT EXISTS(SELECT 1 FROM tasks WHERE project_id=? AND state IN ('queued','running'))`, p.Source, p.Branch, p.Type, p.ClientID, directory, pid, pid))
+		return changed(tx.Exec(`UPDATE projects SET source=?,branch=?,source_type=?,client_id=?,directory=?,cursor='',sync_error='',interval=0,schedule_minutes=0,next_schedule=0,schedule_error='',auto_update=0,infinite=0,ci_hash=NULL WHERE id=? AND NOT EXISTS(SELECT 1 FROM tasks WHERE project_id=? AND state IN ('queued','running'))`, p.Source, p.Branch, p.Type, p.ClientID, directory, pid, pid))
 	})
 	if err == nil && directory {
 		a.clearCheckLocked(p.ClientID)

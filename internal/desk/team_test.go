@@ -131,7 +131,7 @@ func TestProjectDynamicTeam(t *testing.T) {
 	for _, p := range []row{{"model_id": 1, "agents": 13}, {"model_id": 1, "agents": 3, "agent_models": []int{2, 2}}, {"model_id": 1, "agents": 2, "agent_models": []int{45}}, {"model_id": 1, "agents": 2}} {
 		request(t, a, "projects/1/agents", p, 400)
 	}
-	post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 0, "tokens": 0})
+	post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 0, "tokens": 0, "infinite": true})
 	post("projects/1/agents", row{"model_id": 3, "agents": 1})
 	done := make(chan error, 1)
 	go func() { done <- cycle() }()

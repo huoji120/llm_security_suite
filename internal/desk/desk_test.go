@@ -285,7 +285,7 @@ func TestTaskLifecycle(t *testing.T) {
 		post("models", row{"name": fmt.Sprint(i), "model": "test", "endpoint": model.URL, "protocol": protocol, "effort": "high", "key": "temporary", "stream": i >= 2})
 		post("projects/1/agents", row{"model_id": i + 1, "agents": 2, "agent_models": []int{i + 1}})
 		// Cover each combination of enabled/disabled time and token caps.
-		post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": i % 2, "tokens": (i / 2) * 100000})
+		post("tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": i % 2, "tokens": (i / 2) * 100000, "infinite": true})
 		_ = c.Cycle(context.Background())
 		wait(i+1, "paused")
 		var used, n int
@@ -311,12 +311,12 @@ func TestTaskLifecycle(t *testing.T) {
 	for _, bad := range []row{{"minutes": -1, "tokens": 0}, {"minutes": 0, "tokens": -1}, {"minutes": 0}, {"minutes": nil, "tokens": 0}, {"minutes": 1441, "tokens": 0}, {"minutes": 0, "tokens": 1000000001}} {
 		request(t, a, "projects/1/automation", bad, 400)
 	}
-	post("projects/1/automation", row{"minutes": 0, "tokens": 0, "interval": 60})
+	post("projects/1/automation", row{"minutes": 0, "tokens": 0, "interval": 60, "infinite": true})
 	var projectCalls int
 	if err := a.db.QueryRow(`SELECT calls_limit FROM projects WHERE id=1`).Scan(&projectCalls); err != nil || projectCalls != 10000 {
 		t.Fatalf("automation default calls limit=%d err=%v", projectCalls, err)
 	}
-	post("projects/1/automation", row{"minutes": 0, "tokens": 0, "calls": 1234, "interval": 60})
+	post("projects/1/automation", row{"minutes": 0, "tokens": 0, "calls": 1234, "interval": 60, "infinite": true})
 	if err := a.db.QueryRow(`SELECT calls_limit FROM projects WHERE id=1`).Scan(&projectCalls); err != nil || projectCalls != 1234 {
 		t.Fatalf("automation calls limit=%d err=%v", projectCalls, err)
 	}

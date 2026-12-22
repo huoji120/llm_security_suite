@@ -89,7 +89,7 @@ INSERT INTO tasks(id,project_id,model_id,module,kind,sha,origin,prompt_id,agents
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	run := &reviewRun{
-		task: 1, live: live, ctx: ctx, limit: 1, window: 8000,
+		task: 1, live: live, ctx: ctx, limit: 1, window: 8000, infinite: true,
 		policy:   contextPolicy{Trigger: "threshold", First: "server", Keep: 1, TrimPercent: 10, TrimInterval: 5},
 		meter:    &meter{limit: 50000, cancel: cancel, last: map[uint64]int64{}, save: func(int64) error { return nil }},
 		sessions: make([]conversation, 1),

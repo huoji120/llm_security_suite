@@ -141,7 +141,7 @@ func (a *App) state(r *http.Request) (any, error) {
 	for _, m := range models {
 		m["ready"] = m["has_key"].(int64) != 0 || os.Getenv(m["key_env"].(string)) != ""
 	}
-	projects, err := query(a.db, `SELECT id,name,source,branch,source_type,directory,client_id,model_id,agents,agent_models,minutes,tokens,calls_limit,interval,next_poll,cursor,sync_error,ci_hash IS NOT NULL AS ci,
+	projects, err := query(a.db, `SELECT id,name,source,branch,source_type,directory,client_id,model_id,agents,agent_models,minutes,tokens,calls_limit,interval,next_poll,cursor,sync_error,ci_hash IS NOT NULL AS ci,infinite,schedule_minutes,next_schedule,schedule_error,auto_update,
  (SELECT name FROM clients WHERE id=p.client_id) AS client_name,
  EXISTS(SELECT 1 FROM online_projects o WHERE o.id=p.id) AS online,
  (SELECT count(*) FROM findings WHERE project_id=p.id AND state='open') AS unresolved,
