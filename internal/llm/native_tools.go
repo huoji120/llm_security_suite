@@ -50,6 +50,28 @@ func requiredToolCalls(ctx context.Context) bool {
 	return v
 }
 
+type toolSchemasKey struct{}
+
+func withToolSchemas(ctx context.Context, tools []ToolDefinition) context.Context {
+	schemas := make(map[string]json.RawMessage, len(tools))
+	for _, tool := range tools {
+		schemas[tool.Name] = tool.Parameters
+	}
+	return context.WithValue(ctx, toolSchemasKey{}, schemas)
+}
+
+func toolSchemasFromContext(ctx context.Context) map[string]json.RawMessage {
+	schemas, _ := ctx.Value(toolSchemasKey{}).(map[string]json.RawMessage)
+	return schemas
+}
+
+func normalizeResponsesCall(ctx context.Context, item responsesOutputItem) responsesOutputItem {
+	if item.Type == "function_call" {
+		item.Arguments = unwrapGatewayToolArgumentsFor(item.Name, item.Arguments, toolSchemasFromContext(ctx))
+	}
+	return item
+}
+
 func validCall(call FunctionCall) error {
 	if len(call.Arguments) > responsesMaxBytes || len(call.Name) > responsesMaxBytes-len(call.Arguments) {
 		return &ToolProtocolError{Kind: "function arguments too large"}
@@ -353,6 +375,7 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 	}
 	defer progress.flushPending()
 	progress.textLimit = nativeTextLimit(c.cfg.MaxOutputTokens)
+	ctx = withToolSchemas(ctx, tools)
 	resp, ctx, err := c.nativeRequest(ctx, "/responses", payload)
 	if err != nil {
 		return ToolResponse{}, err
@@ -394,13 +417,18 @@ func (c *OpenAIClient) responsesTools(ctx context.Context, messages []Message, t
 	}
 	calls := make([]FunctionCall, 0)
 	var reasoning []Message
-	for _, item := range parsed.Output {
+	for i := range parsed.Output {
+		parsed.Output[i] = normalizeResponsesCall(ctx, parsed.Output[i])
+		item := parsed.Output[i]
 		if item.Type == "reasoning" && item.opaque != "" {
 			reasoning = append(reasoning, Message{Type: "reasoning", Content: item.opaque})
 		}
 		if item.Type == "function_call" {
 			if item.Status != "" && item.Status != "completed" {
 				return ToolResponse{}, &ToolProtocolError{Kind: "function call did not complete"}
+			}
+			if trimmed := strings.TrimSpace(item.Arguments); trimmed == "" || trimmed == "null" {
+				item.Arguments = "{}"
 			}
 			calls = append(calls, FunctionCall{ID: item.ID, CallID: item.CallID, Name: item.Name, Arguments: item.Arguments})
 			if err := progress.add(0, 0, len(item.Arguments)); err != nil {
@@ -500,9 +528,31 @@ type responseCallState struct {
 	call     FunctionCall
 	args     strings.Builder
 	snapshot bool
+	schemas  map[string]json.RawMessage
 }
 
 func (s *responseCallState) merge(item responsesOutputItem, final bool) error {
+	previous := s.args.String()
+	if final && (item.Arguments == "" || item.Arguments == "null") {
+		if previous != "" {
+			if unwrapped := unwrapGatewayToolArgumentsFor(s.call.Name, previous, s.schemas); unwrapped != "" {
+				item.Arguments = unwrapped
+			} else {
+				item.Arguments = "{}"
+			}
+		} else {
+			item.Arguments = "{}"
+		}
+	}
+	if final && item.Arguments != "" && previous != "" && !sameStringArguments(previous, item.Arguments) {
+		unwrapped := unwrapGatewayToolArgumentsFor(s.call.Name, previous, s.schemas)
+		if unwrapped == item.Arguments {
+			s.args.Reset()
+			s.args.WriteString(item.Arguments)
+			s.snapshot = true
+			return nil
+		}
+	}
 	for _, pair := range [][2]string{{s.call.ID, item.ID}, {s.call.CallID, item.CallID}, {s.call.Name, item.Name}} {
 		if pair[0] != "" && pair[1] != "" && pair[0] != pair[1] {
 			return &ToolProtocolError{Kind: "conflicting function identity in stream"}
@@ -527,6 +577,7 @@ func (s *responseCallState) merge(item responsesOutputItem, final bool) error {
 		if strings.HasPrefix(item.Arguments, previous) && (!s.snapshot || previous == item.Arguments) {
 			s.args.WriteString(item.Arguments[len(previous):])
 		} else if !final || !sameStringArguments(previous, item.Arguments) {
+			fmt.Printf("DEBUG merge prev=%q final=%q name=%q id=%q callid=%q\n", previous, item.Arguments, s.call.Name, s.call.ID, s.call.CallID)
 			return &ToolProtocolError{Kind: "conflicting function arguments in stream"}
 		}
 		s.snapshot = final
@@ -579,13 +630,14 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 	var compact []Message
 	var reasoning []Message
 	var reasoningBytes int
+	schemas := toolSchemasFromContext(ctx)
 	stateFor := func(index int) (*responseCallState, error) {
 		if index < 0 || index > 1024 {
 			return nil, &ToolProtocolError{Kind: "invalid output_index"}
 		}
 		state := states[index]
 		if state == nil {
-			state = &responseCallState{}
+			state = &responseCallState{schemas: schemas}
 			states[index] = state
 		}
 		return state, nil
@@ -665,8 +717,16 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 			if err != nil {
 				return ToolResponse{}, err
 			}
+			// Some gateways repeat the completed arguments on the added event
+			// while also streaming deltas. Keep the final event authoritative.
+			item := event.Item
+			if event.Type == "response.output_item.added" {
+				item.Arguments = ""
+			} else {
+				item = normalizeResponsesCall(ctx, item)
+			}
 			previousBytes := state.args.Len()
-			if err := state.merge(event.Item, event.Type == "response.output_item.done"); err != nil {
+			if err := state.merge(item, event.Type == "response.output_item.done"); err != nil {
 				return ToolResponse{}, err
 			}
 			if err := progress.add(0, 0, state.args.Len()-previousBytes); err != nil {
@@ -685,7 +745,8 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 			}
 			previousBytes := state.args.Len()
 			if event.Type == "response.function_call_arguments.done" {
-				if err := state.merge(responsesOutputItem{Arguments: event.Arguments}, true); err != nil {
+				arguments := unwrapGatewayToolArgumentsFor(state.call.Name, event.Arguments, toolSchemasFromContext(ctx))
+				if err := state.merge(responsesOutputItem{Arguments: arguments}, true); err != nil {
 					return ToolResponse{}, err
 				}
 			} else {
@@ -709,6 +770,7 @@ func consumeNativeResponses(ctx context.Context, body io.Reader, progress *gener
 				return ToolResponse{}, err
 			}
 			for index, item := range event.Response.Output {
+				item = normalizeResponsesCall(ctx, item)
 				if item.Type == "function_call" {
 					state, err := stateFor(index)
 					if err != nil {
