@@ -15,7 +15,7 @@ import { Thought, ToolActivity, type Call } from "./chat-activity";
 import { ChatMarkdown, CopyText } from "./chat-markdown";
 import { Spinner } from "@/components/ui/spinner";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { api, labels, time, type Detail, type Task } from "./api";
+import { api, labels, time, type Detail, type Model, type Task } from "./api";
 import {
   Action,
   Choice,
@@ -227,16 +227,22 @@ export function ContinueTask({
   task,
   refresh,
 }: {
-  task: Pick<Task, "id" | "minutes" | "tokens" | "used"> & { state?: string };
+  task: Pick<Task, "id" | "minutes" | "tokens" | "used" | "model_id"> & {
+    state?: string;
+  };
   refresh: Refresh;
 }) {
+  const { data } = useData<{ models: Model[] }>("state", 0, 0);
+  const models = (data?.models || []).filter(
+    (m: Model) => m.id !== task.model_id,
+  );
   return (
     <Form
       title="继续运行"
       description={
         task.state === "completed"
           ? "旧任务已结束，原上下文已释放。将重新读取目录清单，参考上次报告继续，保留历史和累计 Token。提交不再结束任务，0 表示不限。"
-          : "从已保存边界继续，已完成工具不会重复执行。原客户端须在线。提交后继续审查，0 表示不限；Token 用量累计。"
+          : "从已保存边界继续，已完成工具不会重复执行。原客户端须在线。可保持原模型，或切换到其他已配置模型后继续，0 表示不限；Token 用量累计。"
       }
       submit="继续运行"
       trigger={
@@ -246,9 +252,11 @@ export function ContinueTask({
         </Button>
       }
       onSave={async (d) => {
+        const model = Number(d.get("model") || 0);
         await api(`tasks/${task.id}/resume`, {
           minutes: Number(d.get("minutes")),
           tokens: Number(d.get("tokens")),
+          ...(model > 0 ? { model } : {}),
         });
         refresh();
       }}
@@ -271,6 +279,19 @@ export function ContinueTask({
           max={1000000000}
           required
           defaultValue={task.tokens}
+        />
+      </Field>
+      <Field label="切换模型（可选）">
+        <Choice
+          name="model"
+          label="切换模型"
+          placeholder="保持原模型"
+          className="min-w-0 w-full"
+          options={models.map((m: Model) => [
+            String(m.id),
+            `${m.name} · ${m.model}`,
+            !m.ready,
+          ])}
         />
       </Field>
     </Form>

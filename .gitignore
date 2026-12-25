@@ -14,6 +14,7 @@ web/dist/*
 !web/dist/.keep
 data/
 /server.yaml
+.env
 review-desk.exe
 client.yaml
 review-client*

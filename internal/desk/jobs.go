@@ -20,6 +20,7 @@ type settings struct {
 	Minutes *int
 	Tokens  *int64
 	Calls   *int
+	Model   *int64
 }
 type job struct {
 	settings

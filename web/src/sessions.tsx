@@ -55,6 +55,7 @@ type Entry = {
   tokens?: number;
   minutes?: number;
   model?: string;
+  model_id?: number;
   updated: number;
   size?: number;
   finding_counts?: FindingCounts;
@@ -786,6 +787,7 @@ export function Sessions({
                           used: v.used || 0,
                           tokens: v.tokens ?? 0,
                           minutes: v.minutes ?? 0,
+                          model_id: v.model_id ?? 0,
                         }}
                         refresh={() => {
                           refresh();
