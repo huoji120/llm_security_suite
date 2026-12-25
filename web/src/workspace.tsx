@@ -174,6 +174,7 @@ export function TaskList({
                   {t.source_type === "local"
                     ? "本地目录"
                     : t.sha.slice(0, 8) || "HEAD"}
+                  {t.infinite ? " · 无限模式" : ""}
                 </CardDescription>
               </TableCell>
               <TableCell>

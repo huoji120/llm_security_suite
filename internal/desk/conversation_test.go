@@ -72,7 +72,7 @@ func TestPausePendingConversationAndUnlimitedRounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(t, a, "projects", row{"client_id": 1, "name": "test", "source_type": "local", "source": "src", "team": row{"model_id": 1, "agents": 1}}, 200)
-	request(t, a, "tasks", row{"project_id": 1, "module": "review", "kind": "snapshot", "minutes": 0, "tokens": 0}, 200)
+	request(t, a, "tasks", row{"project_id": 1, "module": "review", "kind": "snapshot", "minutes": 0, "tokens": 0, "infinite": true}, 200)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	finished := make(chan error, 1)

@@ -97,7 +97,7 @@ func TestAsyncNamedChildAndWait(t *testing.T) {
 				request(t, a, "models", row{"endpoint": provider.URL, "protocol": "responses", "model": name, "name": name, "key": "fixture"}, 200)
 			}
 			request(t, a, "projects", row{"client_id": 1, "name": "test", "source": "src", "source_type": "local", "team": row{"agents": 2, "model_id": 1, "agent_models": []int{2}}}, 200)
-			request(t, a, "tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 1, "tokens": 0}, 200)
+			request(t, a, "tasks", row{"module": "review", "kind": "snapshot", "project_id": 1, "minutes": 1, "tokens": 0, "infinite": true}, 200)
 			finished := make(chan error, 1)
 			go func() { finished <- client.Cycle(ctx) }()
 			tick := time.NewTicker(10 * time.Millisecond)

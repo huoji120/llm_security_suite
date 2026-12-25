@@ -83,7 +83,8 @@ func (a *App) guardianNetwork(req guardianRequest) (any, error) {
 		var name, scope, agentModels string
 		var clientID, modelID int64
 		var agents, minutes, tokens, calls int
-		if err := a.db.QueryRow(`SELECT p.name,p.source,p.client_id,p.model_id,p.agents,p.agent_models,p.minutes,p.tokens,p.calls_limit FROM projects p WHERE p.id=? AND p.source_type='network'`, req.ID).Scan(&name, &scope, &clientID, &modelID, &agents, &agentModels, &minutes, &tokens, &calls); err != nil {
+		var infinite bool
+		if err := a.db.QueryRow(`SELECT p.name,p.source,p.client_id,p.model_id,p.agents,p.agent_models,p.minutes,p.tokens,p.calls_limit,p.infinite FROM projects p WHERE p.id=? AND p.source_type='network'`, req.ID).Scan(&name, &scope, &clientID, &modelID, &agents, &agentModels, &minutes, &tokens, &calls, &infinite); err != nil {
 			return nil, invalid("内网不存在")
 		}
 		var enabled, remote, conversation, online int
@@ -96,9 +97,9 @@ func (a *App) guardianNetwork(req guardianRequest) (any, error) {
 			return nil, invalid("请先配置模型密钥")
 		}
 		var tid int64
-		err := a.db.QueryRow(`INSERT INTO tasks(id,project_id,model_id,module,kind,sha,origin,agents,agent_models,minutes,tokens,calls_limit,client_id,source_type,prompt_id,prompt_text,state)
- VALUES(`+nextRecordID("tasks")+`,?,?, 'guardian','network','','manual',?,?,?,?,?,?, 'network',(SELECT max(id) FROM prompts WHERE scope='guardian'),?,'queued') RETURNING id`,
-			req.ID, modelID, agents, agentModels, minutes, tokens, calls, clientID, prompt.Prompt).Scan(&tid)
+		err := a.db.QueryRow(`INSERT INTO tasks(id,project_id,model_id,module,kind,sha,origin,agents,agent_models,minutes,tokens,calls_limit,client_id,source_type,prompt_id,prompt_text,state,infinite)
+ VALUES(`+nextRecordID("tasks")+`,?,?, 'guardian','network','','manual',?,?,?,?,?,?, 'network',(SELECT max(id) FROM prompts WHERE scope='guardian'),?,'queued',?) RETURNING id`,
+			req.ID, modelID, agents, agentModels, minutes, tokens, calls, clientID, prompt.Prompt, infinite).Scan(&tid)
 		if err != nil {
 			return nil, err
 		}

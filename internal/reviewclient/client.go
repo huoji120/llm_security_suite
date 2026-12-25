@@ -363,6 +363,8 @@ func (c *Client) perform(ctx context.Context, w wire.Assignment, path string, re
 			return err
 		}
 		round = 0
+		// The workbench returns More=false when a finite-mode primary ends the task.
+		return nil
 	}
 	if ack.Completed[0] > 0 {
 		return nil

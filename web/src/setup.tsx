@@ -423,6 +423,7 @@ export function NewTask({
           kind,
           sha: d.get("sha") || "",
           prompt: promptText,
+          infinite: d.has("infinite"),
         });
         select(res.id);
       }}
@@ -481,6 +482,20 @@ export function NewTask({
         key={projectID}
         budget={again?.project_id === projectID ? again : selected}
       />
+      <FormField orientation="horizontal">
+        <Checkbox
+          name="infinite"
+          id="task-infinite"
+          defaultChecked={!!again?.infinite}
+        />
+        <FieldLabel htmlFor="task-infinite">
+          无限模式（不自动结束，持续审计直到系统预算耗尽或人工停止）
+        </FieldLabel>
+      </FormField>
+      <FieldDescription>
+        默认关闭：主 Agent 提交报告或输出最终总结后任务即结束。开启后会切换提示词，要求主 Agent
+        不能自行结束并尽可能持续审计，只有预算耗尽或人工停止才结束。
+      </FieldDescription>
       <Field label="任务提示词（默认使用系统设置的代码审计提示词，可自定义）">
         <Textarea
           name="prompt"
@@ -535,7 +550,7 @@ function PullLatest({
         }}
       >
         <RefreshCw />
-        {busy ? "拉取中…" : "自动git pull最新"}
+        {busy ? "拉取中…" : "立即更新分支并扫描"}
       </Button>
       {error && <Failure>{error}</Failure>}
     </div>
@@ -549,8 +564,8 @@ function Automation({ p, state, refresh }: Props & { p: Project }) {
     <div>
       <div className="flex flex-wrap gap-2">
         <Form
-          title="自动扫描"
-          description={`${p.name} · 首次拉取检查分支最新提交，后续逐个提交入队。CI 与定时任务按项目和 SHA 去重。`}
+          title="自动扫描与定时任务"
+          description={`${p.name} · 自动扫描逐个提交入队并按项目和提交去重；定时任务按间隔创建完整快照审计，可自动更新分支。`}
           trigger={
             <Button variant="outline" size="sm">
               <Settings2 />
@@ -560,7 +575,10 @@ function Automation({ p, state, refresh }: Props & { p: Project }) {
           onSave={async (d) => {
             await api(`projects/${p.id}/automation`, {
               ...numbers(d),
-              interval: Number(d.get("interval")),
+              interval: Number(d.get("interval") || 0),
+              schedule: Number(d.get("schedule") || 0),
+              auto_update: d.has("auto_update"),
+              infinite: d.has("infinite"),
               reset: d.has("reset"),
               disableCI: d.has("disableCI"),
             });
@@ -570,20 +588,56 @@ function Automation({ p, state, refresh }: Props & { p: Project }) {
         >
           <TeamSummary p={p} state={state} />
           <BudgetFields budget={p} />
-          <Field label="拉取间隔（分钟，0 关闭定时拉取）">
+          {p.source_type === "git" && (
+            <Field label="提交轮询间隔（分钟，0 关闭）">
+              <Input
+                name="interval"
+                type="number"
+                min={0}
+                max={43200}
+                defaultValue={p.interval}
+                required
+              />
+            </Field>
+          )}
+          <Field label="定时任务间隔（分钟，0 关闭定时快照审计）">
             <Input
-              name="interval"
+              name="schedule"
               type="number"
               min={0}
               max={43200}
-              defaultValue={p.interval}
+              defaultValue={p.schedule_minutes}
               required
             />
           </Field>
+          {p.source_type === "git" && (
+            <FormField orientation="horizontal">
+              <Checkbox
+                name="auto_update"
+                id={`auto-update-${p.id}`}
+                defaultChecked={!!p.auto_update}
+              />
+              <FieldLabel htmlFor={`auto-update-${p.id}`}>
+                自动更新分支（定时任务自动拉取指定分支最新提交后扫描）
+              </FieldLabel>
+            </FormField>
+          )}
           <FormField orientation="horizontal">
-            <Checkbox name="reset" id="reset" />
-            <FieldLabel htmlFor="reset">重置同步起点至最新提交</FieldLabel>
+            <Checkbox
+              name="infinite"
+              id={`project-infinite-${p.id}`}
+              defaultChecked={!!p.infinite}
+            />
+            <FieldLabel htmlFor={`project-infinite-${p.id}`}>
+              无限模式（定时任务与 CI 任务不自动结束，持续审计直到预算或人工停止）
+            </FieldLabel>
           </FormField>
+          {p.source_type === "git" && (
+            <FormField orientation="horizontal">
+              <Checkbox name="reset" id="reset" />
+              <FieldLabel htmlFor="reset">重置同步起点至最新提交</FieldLabel>
+            </FormField>
+          )}
           {!!p.ci && (
             <FormField orientation="horizontal">
               <Checkbox name="disableCI" id="disableCI" />
@@ -591,7 +645,7 @@ function Automation({ p, state, refresh }: Props & { p: Project }) {
             </FormField>
           )}
         </Form>
-        {!!p.model_id && (
+        {p.source_type === "git" && !!p.model_id && (
           <Form
             title="CI 接入"
             description="仅支持本机自托管 Runner。请把令牌保存为 CI Secret，项目令牌仅能提交 SHA，重置后旧令牌失效。"
@@ -728,13 +782,22 @@ export function Projects({
                   {p.total} 个任务
                 </Button>
                 {!!p.busy && <Badge variant="secondary">执行中或排队中</Badge>}
-                {p.source_type === "git" && (
-                  <FieldDescription>
-                    {p.interval ? `每 ${p.interval} 分钟` : "未定时"} · CI{" "}
-                    {p.ci ? "开启" : "关闭"}{" "}
-                    {p.cursor && `· ${p.cursor.slice(0, 8)}`}
-                  </FieldDescription>
-                )}
+                <FieldDescription>
+                  {p.source_type === "git"
+                    ? `提交轮询 ${p.interval ? `每 ${p.interval} 分钟` : "未开启"} · CI ${p.ci ? "开启" : "关闭"}`
+                    : "本地目录"}
+                  {p.schedule_minutes
+                    ? ` · 定时任务每 ${p.schedule_minutes} 分钟`
+                    : " · 定时任务未开启"}
+                  {p.source_type === "git" && p.auto_update
+                    ? " · 自动更新分支"
+                    : ""}
+                  {!!p.infinite ? " · 无限模式" : ""}
+                  {p.source_type === "git" && p.cursor
+                    ? ` · ${p.cursor.slice(0, 8)}`
+                    : ""}
+                </FieldDescription>
+                {p.schedule_error && <Failure>{p.schedule_error}</Failure>}
               </TableCell>
               <TableCell>
                 <div className="flex gap-2">
@@ -761,11 +824,11 @@ export function Projects({
                    {p.source_type === "git" && (
                      <PullLatest state={state} refresh={refresh} p={p} />
                    )}
-                   {p.source_type === "git" && !!p.model_id ? (
+                  {!!p.model_id ? (
                     <Automation state={state} refresh={refresh} p={p} />
                   ) : (
                     <Button size="sm" variant="outline" disabled>
-                      自动扫描
+                      自动扫描与定时任务
                     </Button>
                   )}
                 </div>

@@ -78,6 +78,12 @@ func Open(parent context.Context, dir, initialPrompt string) (*App, error) {
 			{"tasks", "calls_limit", "INTEGER NOT NULL DEFAULT 10000"},
 			{"tasks", "calls_used", "INTEGER NOT NULL DEFAULT 0"},
 			{"projects", "calls_limit", "INTEGER NOT NULL DEFAULT 10000"},
+			{"projects", "infinite", "INTEGER NOT NULL DEFAULT 0"},
+			{"projects", "schedule_minutes", "INTEGER NOT NULL DEFAULT 0"},
+			{"projects", "next_schedule", "INTEGER NOT NULL DEFAULT 0"},
+			{"projects", "schedule_error", "TEXT NOT NULL DEFAULT ''"},
+			{"projects", "auto_update", "INTEGER NOT NULL DEFAULT 0"},
+			{"tasks", "infinite", "INTEGER NOT NULL DEFAULT 0"},
 			{"tasks", "session_hash", "TEXT NOT NULL DEFAULT ''"},
 			{"tasks", "history_bytes", "INTEGER NOT NULL DEFAULT 0"},
 			{"agent_turns", "compression", "TEXT NOT NULL DEFAULT ''"},
@@ -145,6 +151,8 @@ func Open(parent context.Context, dir, initialPrompt string) (*App, error) {
 			}
 		}
 		if _, err := tx.Exec(`UPDATE tasks SET calls_used=(SELECT count(*) FROM calls WHERE calls.task_id=tasks.id) WHERE calls_used=0;
+DROP INDEX IF EXISTS auto_commit;
+CREATE UNIQUE INDEX IF NOT EXISTS auto_commit ON tasks(project_id,sha) WHERE origin!='manual' AND kind='commit';
 CREATE UNIQUE INDEX IF NOT EXISTS guardian_asset_mac ON guardian_assets(project_id, mac) WHERE mac != '';
 CREATE UNIQUE INDEX IF NOT EXISTS guardian_endpoint_mac ON guardian_endpoints(project_id, mac) WHERE mac != '';`); err != nil {
 			return err

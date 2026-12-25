@@ -90,7 +90,7 @@ func TestInlineCompactionReplay(t *testing.T) {
 				}
 				ctx, cancel := context.WithCancelCause(context.Background())
 				defer cancel(nil)
-				run := &reviewRun{task: 1, live: live, ctx: llm.WithCompaction(ctx, 2048), continuation: incremental, meter: &meter{limit: 50000, cancel: cancel, last: map[uint64]int64{}, save: func(int64) error { return nil }}, sessions: make([]conversation, 2), model: llm.NewOpenAIClient(config.OpenAIConfig{APIKey: "fixture", Model: "demo", BaseURL: backend.URL, Stream: stream, TimeoutSeconds: 3})}
+				run := &reviewRun{task: 1, live: live, ctx: llm.WithCompaction(ctx, 2048), continuation: incremental, infinite: true, meter: &meter{limit: 50000, cancel: cancel, last: map[uint64]int64{}, save: func(int64) error { return nil }}, sessions: make([]conversation, 2), model: llm.NewOpenAIClient(config.OpenAIConfig{APIKey: "fixture", Model: "demo", BaseURL: backend.URL, Stream: stream, TimeoutSeconds: 3})}
 				for range 2 {
 					done, err := a.turn(run, 0, memberName(0), "sample", false, 1)
 					if err != nil || done {

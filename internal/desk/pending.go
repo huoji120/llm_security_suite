@@ -44,10 +44,13 @@ func (a *App) resumePending(run *reviewRun, i, part int, final bool) (bool, erro
 	return done, err
 }
 
-// Publishing is not a stop signal. Only a child or an intermediate source
-// part can retire. This also covers a resumed legacy summary (part zero).
-func (r *reviewRun) endsPart(i, part int) bool {
-	return i != 0 || part > 0 && part < r.parts
+// Children always retire after submit_review. A primary retires only in finite
+// mode; infinite mode keeps the task alive until budget or manual stop.
+func (r *reviewRun) endsPart(i int, submitted bool) bool {
+	if i != 0 {
+		return submitted
+	}
+	return submitted && !r.infinite
 }
 
 // a.mu is held; liveBatch temporarily releases it only around remote I/O.
@@ -66,7 +69,7 @@ func (a *App) executePending(run *reviewRun, i, part int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	done = done && run.endsPart(i, part)
+	done = done && run.endsPart(i, done)
 	session.history = history
 	run.addChildren(plan, part)
 	if i == 0 && session.waitChildren {

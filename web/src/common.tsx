@@ -478,8 +478,8 @@ export function BudgetFields({ budget }: { budget?: Budget }) {
         </Field>
       </div>
       <FieldDescription>
-        主 Agent 提交报告后继续审查，主 Agent 与全部子 Agent 共享三项预算；达到任一非零上限即停止。填 0
-        表示该项不限；三项都为 0 时需手动停止，模型调用会持续计费。
+        主 Agent 与全部子 Agent 共享三项预算；达到任一非零上限即停止。填 0
+        表示该项不限；三项都为 0 时需手动停止，模型调用会持续计费。是否无限审计由任务的「无限模式」控制。
       </FieldDescription>
     </>
   );

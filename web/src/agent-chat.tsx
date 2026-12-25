@@ -3,6 +3,8 @@ import { MessageSquare, ArrowDown, ArrowUp, Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field as FormField, FieldLabel } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
@@ -227,7 +229,7 @@ export function ContinueTask({
   task,
   refresh,
 }: {
-  task: Pick<Task, "id" | "minutes" | "tokens" | "used" | "model_id"> & {
+  task: Pick<Task, "id" | "minutes" | "tokens" | "used" | "infinite" | "model_id"> & {
     state?: string;
   };
   refresh: Refresh;
@@ -241,8 +243,10 @@ export function ContinueTask({
       title="继续运行"
       description={
         task.state === "completed"
-          ? "旧任务已结束，原上下文已释放。将重新读取目录清单，参考上次报告继续，保留历史和累计 Token。提交不再结束任务，0 表示不限。"
-          : "从已保存边界继续，已完成工具不会重复执行。原客户端须在线。可保持原模型，或切换到其他已配置模型后继续，0 表示不限；Token 用量累计。"
+          ? "旧任务已结束，原上下文已释放。将重新读取目录清单，参考上次报告继续，保留历史和累计 Token，0 表示不限。"
+          : task.infinite
+            ? "从已保存边界继续，已完成工具不会重复执行。原客户端须在线。可保持原模型或切换到其他已配置模型继续；无限模式下提交报告后持续审查，0 表示不限。"
+            : "从已保存边界继续，已完成工具不会重复执行。原客户端须在线。可保持原模型或切换到其他已配置模型继续；普通模式下模型提交报告或最终总结后任务结束，0 表示不限。"
       }
       submit="继续运行"
       trigger={
@@ -256,6 +260,7 @@ export function ContinueTask({
         await api(`tasks/${task.id}/resume`, {
           minutes: Number(d.get("minutes")),
           tokens: Number(d.get("tokens")),
+          infinite: d.has("infinite"),
           ...(model > 0 ? { model } : {}),
         });
         refresh();
@@ -294,6 +299,16 @@ export function ContinueTask({
           ])}
         />
       </Field>
+      <FormField orientation="horizontal">
+        <Checkbox
+          name="infinite"
+          id={`infinite-${task.id}`}
+          defaultChecked={!!task.infinite}
+        />
+        <FieldLabel htmlFor={`infinite-${task.id}`}>
+          无限模式（持续审计直到预算耗尽或人工停止）
+        </FieldLabel>
+      </FormField>
     </Form>
   );
 }
