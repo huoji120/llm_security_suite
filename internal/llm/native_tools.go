@@ -533,15 +533,14 @@ type responseCallState struct {
 
 func (s *responseCallState) merge(item responsesOutputItem, final bool) error {
 	previous := s.args.String()
-	if final && (item.Arguments == "" || item.Arguments == "null") {
-		if previous != "" {
-			if unwrapped := unwrapGatewayToolArgumentsFor(s.call.Name, previous, s.schemas); unwrapped != "" {
-				item.Arguments = unwrapped
-			} else {
-				item.Arguments = "{}"
-			}
+	// A terminal item without arguments — or with only the "{}" placeholder
+	// that normalization substitutes — carries no new content. Reuse the
+	// accumulated arguments so a completed snapshot survives the final event.
+	if final && (item.Arguments == "" || item.Arguments == "null" || item.Arguments == "{}") && previous != "" {
+		if unwrapped := unwrapGatewayToolArgumentsFor(s.call.Name, previous, s.schemas); unwrapped != "" && unwrapped != "{}" {
+			item.Arguments = unwrapped
 		} else {
-			item.Arguments = "{}"
+			item.Arguments = previous
 		}
 	}
 	if final && item.Arguments != "" && previous != "" && !sameStringArguments(previous, item.Arguments) {
@@ -577,7 +576,6 @@ func (s *responseCallState) merge(item responsesOutputItem, final bool) error {
 		if strings.HasPrefix(item.Arguments, previous) && (!s.snapshot || previous == item.Arguments) {
 			s.args.WriteString(item.Arguments[len(previous):])
 		} else if !final || !sameStringArguments(previous, item.Arguments) {
-			fmt.Printf("DEBUG merge prev=%q final=%q name=%q id=%q callid=%q\n", previous, item.Arguments, s.call.Name, s.call.ID, s.call.CallID)
 			return &ToolProtocolError{Kind: "conflicting function arguments in stream"}
 		}
 		s.snapshot = final

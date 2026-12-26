@@ -3,6 +3,7 @@ package desk
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -299,6 +300,45 @@ func (a *App) saveSessionLocked(r *reviewRun, state string) error {
 	}
 	_, err = a.db.Exec(`UPDATE tasks SET session_hash=?,history_bytes=? WHERE id=?`, digestBytes(b), doc.HistoryBytes, r.task)
 	return err
+}
+
+// rewriteCheckpointModel moves a saved checkpoint onto a different primary
+// model: the file's member binding and model identity change, and the stored
+// hash is refreshed so a later restore accepts the new binding.
+func (a *App) rewriteCheckpointModel(tid int64, modelName string, modelID int64) error {
+	doc, err := a.readCheckpoint(tid)
+	if err != nil {
+		return err
+	}
+	if len(doc.Members) == 0 {
+		return invalid("断点缺少成员记录，无法切换模型")
+	}
+	doc.Model = modelName
+	doc.Members[0].Model = modelName
+	doc.Members[0].ModelID = modelID
+	if doc.Members[0].Window != 0 {
+		doc.Members[0].Window = 0
+	}
+	doc.Window = 0
+	doc.Threshold = 0
+	doc.TrimThreshold = 0
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxSessionBytes {
+		return invalid("会话超过 128 MiB 上限")
+	}
+	if err := transaction(a.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE tasks SET session_hash=?,model_id=? WHERE id=?`, digestBytes(b), modelID, tid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE members SET model_id=? WHERE task_id=? AND name=?`, modelID, tid, memberName(0))
+		return err
+	}); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(a.sessionDir, sessionName(tid)), b, 0644)
 }
 func (a *App) readCheckpoint(id int64) (sessionDoc, error) {
 	var doc sessionDoc
