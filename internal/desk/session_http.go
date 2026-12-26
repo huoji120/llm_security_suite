@@ -16,7 +16,7 @@ import (
 )
 
 func (a *App) listSessions(_ *http.Request) (any, error) {
-	list, err := query(a.db, `SELECT 'web' kind,t.id task_id,'review-'||t.id||'.json' file,t.state,p.name project,m.model,t.model_id,t.used,t.tokens,t.calls_used,t.calls_limit,t.minutes,t.infinite,
+	list, err := query(a.db, `SELECT 'web' kind,t.id task_id,'review-'||t.id||'.json' file,t.state,p.name project,m.model,t.model_id,t.used,t.tokens,t.calls_used,t.calls_limit,t.minutes,t.infinite,t.detail,
  coalesce(t.finished,t.started,t.created) updated,(SELECT count(*) FROM members x WHERE x.task_id=t.id AND x.state='running' AND t.state='running') running
  FROM tasks t JOIN projects p ON p.id=t.project_id JOIN models m ON m.id=t.model_id WHERE t.session_hash!='' AND p.source_type!='network' AND t.module!='guardian' ORDER BY t.id DESC`)
 	if err != nil {
