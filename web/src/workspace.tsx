@@ -817,6 +817,31 @@ export function Findings({ pid, revision, refresh }: Live & { pid: number }) {
                         撤回原因：{f.withdrawn_reason}
                       </FieldDescription>
                     )}
+                    {!!f.related_ids?.length && (
+                      <section className="grid min-w-0 gap-2">
+                        <CardTitle>组合链路</CardTitle>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {f.related_ids.map((rid, i) => {
+                            const rel = (data ?? []).find((x) => x.id === rid);
+                            return (
+                              <span key={rid} className="flex items-center gap-2">
+                                {i > 0 && <span aria-hidden>→</span>}
+                                <span className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs">
+                                  <Status value={rel?.severity || "info"} />
+                                  <span className="font-medium">#{rid}</span>
+                                  <span className="max-w-56 truncate">
+                                    {rel ? rel.title : "（漏洞已删除）"}
+                                  </span>
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                        <FieldDescription>
+                          以上漏洞与本条组成组合利用链，按顺序串联评估整体影响。
+                        </FieldDescription>
+                      </section>
+                    )}
                     {(
                       [
                         ["漏洞成因", f.cause || ""],

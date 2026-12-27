@@ -145,6 +145,7 @@ export type Finding = {
   withdrawn_reason?: string;
   withdrawn_at?: number | null;
   source?: string;
+  related_ids?: number[];
 };
 export type Post = {
   presence?:

@@ -123,7 +123,8 @@ func Definitions() []llm.ToolDefinition {
 			"evidence":{"type":"string","minLength":1,"description":"可核对的源码证据、触发条件和完整利用链。"},
 			"impact":{"type":"string","description":"可证明的实际安全影响。"},
 			"recommendation":{"type":"string","description":"针对根因的中文修复建议。"},
-			"cwe":{"type":"string","description":"CWE 标识，可省略。"}
+			"cwe":{"type":"string","description":"CWE 标识，可省略。"},
+			"related_ids":{"type":"array","items":{"type":"integer"},"description":"与本漏洞组成利用链的已有漏洞编号列表；无关联可省略。"}
 		},"required":["title","path","evidence"]}`),
 	}
 }

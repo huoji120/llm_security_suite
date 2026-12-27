@@ -15,16 +15,17 @@ import (
 
 // findingDraft is the structured vulnerability report submitted by an agent.
 type findingDraft struct {
-	Title          string `json:"title"`
-	Severity       string `json:"severity"`
-	Path           string `json:"path"`
-	Line           int    `json:"line"`
-	CWE            string `json:"cwe,omitempty"`
-	Cause          string `json:"cause"`
-	Chain          string `json:"chain"`
-	Evidence       string `json:"evidence"`
-	Impact         string `json:"impact,omitempty"`
-	Recommendation string `json:"recommendation,omitempty"`
+	Title          string  `json:"title"`
+	Severity       string  `json:"severity"`
+	Path           string  `json:"path"`
+	Line           int     `json:"line"`
+	CWE            string  `json:"cwe,omitempty"`
+	Cause          string  `json:"cause"`
+	Chain          string  `json:"chain"`
+	Evidence       string  `json:"evidence"`
+	Impact         string  `json:"impact,omitempty"`
+	Recommendation string  `json:"recommendation,omitempty"`
+	RelatedIDs     []int64 `json:"related_ids,omitempty"`
 }
 
 func (d *findingDraft) validate() error {
@@ -48,6 +49,14 @@ func (d *findingDraft) validate() error {
 	}
 	if len(d.Impact) > 8000 || len(d.Recommendation) > 8000 {
 		return invalid("影响或修复建议过长")
+	}
+	if len(d.RelatedIDs) > 10 {
+		return invalid("related_ids 最多关联 10 条已有漏洞")
+	}
+	for _, id := range d.RelatedIDs {
+		if id <= 0 || id > 1000000 {
+			return invalid("related_ids 中的漏洞编号无效")
+		}
 	}
 	return nil
 }
@@ -211,6 +220,7 @@ const findingReviewPrompt = `你是独立的安全漏洞审核主审核员。请
 工具参数：decision 为 accept、duplicate 或 reject；severity 必须为 high、medium 或 low（非 accept 时填写候选等级）；duplicate_of 为已有漏洞编号（非 duplicate 时为 0）；reason 为简短中文理由。
 规则：
 - accept：源码证据能支持明确的漏洞成因和可验证的触发/影响链路，且与已有漏洞不重复；severity 必须为 high、medium、low 之一。
+- 组合升级：若候选漏洞与已有漏洞能串联成更长利用链且组合后影响升级，severity 按组合后影响校准，reason 中注明"与 #N 组合"，并保留候选中填写的 related_ids。
 - duplicate：与已有漏洞同根因、同受影响位置或同链路；duplicate_of 必须是已有漏洞列表中的编号。
 - reject：证据不足、纯推测、仅风格问题或未构成安全漏洞。
 如果之前一轮没有返回有效工具调用，请继续独立审核后重新调用 finding_review_verdict。
@@ -308,13 +318,14 @@ func (a *App) loadFindingsForReview(tid int64) (int64, []row, error) {
 	if err := a.db.QueryRow(`SELECT project_id FROM tasks WHERE id=?`, tid).Scan(&project); err != nil {
 		return 0, nil, err
 	}
-	rows, err := query(a.db, `SELECT id,title,severity,state,path,line,cwe,cause,chain FROM findings WHERE project_id=? AND state!='withdrawn' ORDER BY id DESC LIMIT 60`, project)
+	rows, err := query(a.db, `SELECT id,title,severity,state,path,line,cwe,cause,chain,related_ids FROM findings WHERE project_id=? AND state!='withdrawn' ORDER BY id DESC LIMIT 60`, project)
 	if err != nil {
 		return 0, nil, err
 	}
 	for _, r := range rows {
 		r["cause"] = clip(strOf(r["cause"]), 400)
 		r["chain"] = clip(strOf(r["chain"]), 400)
+		r["related_ids"] = json.RawMessage(strOf(r["related_ids"]))
 	}
 	return project, rows, nil
 }
@@ -333,8 +344,16 @@ func insertFinding(tx *sql.Tx, project, tid int64, author string, draft findingD
 	if err != sql.ErrNoRows {
 		return nil, err
 	}
-	res, err := tx.Exec(`INSERT INTO findings(project_id,title,severity,path,line,evidence,recommendation,impact,cwe,cause,chain,author_task,author_member,review_decision,review_reason,source,state,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', unixepoch())`,
-		project, draft.Title, sev, draft.Path, draft.Line, draft.Evidence, draft.Recommendation, draft.Impact, draft.CWE, draft.Cause, draft.Chain, tid, author, "accept", review.Reason, "agent")
+	ids := draft.RelatedIDs
+	if ids == nil {
+		ids = []int64{}
+	}
+	related, err := json.Marshal(ids)
+	if err != nil {
+		return row{}, err
+	}
+	res, err := tx.Exec(`INSERT INTO findings(project_id,title,severity,path,line,evidence,recommendation,impact,cwe,cause,chain,author_task,author_member,review_decision,review_reason,source,state,related_ids,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,unixepoch())`,
+		project, draft.Title, sev, draft.Path, draft.Line, draft.Evidence, draft.Recommendation, draft.Impact, draft.CWE, draft.Cause, draft.Chain, tid, author, "accept", review.Reason, "agent", string(related))
 	if err != nil {
 		return nil, err
 	}
@@ -403,9 +422,14 @@ func (a *App) listProjectFindings(tx *sql.Tx, project int64, severity string, pa
 	if err := tx.QueryRow(`SELECT count(*) FROM findings WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, err
 	}
-	rows, err := query(tx, `SELECT id,title,severity,state,path,line,cwe,cause,chain,evidence,impact,recommendation,author_task,author_member,review_decision,review_reason,duplicate_of,withdrawn_reason,withdrawn_at,created,updated FROM findings WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, perPage, (page-1)*perPage)...)
+	rows, err := query(tx, `SELECT id,title,severity,state,path,line,cwe,cause,chain,evidence,impact,recommendation,author_task,author_member,review_decision,review_reason,duplicate_of,withdrawn_reason,withdrawn_at,created,updated,related_ids FROM findings WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, perPage, (page-1)*perPage)...)
 	if err != nil {
 		return nil, err
+	}
+	for _, r := range rows {
+		if ids := strOf(r["related_ids"]); ids != "" {
+			r["related_ids"] = json.RawMessage(ids)
+		}
 	}
 	return row{"findings": rows, "total": total, "page": page, "more": page*perPage < total}, nil
 }

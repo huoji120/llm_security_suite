@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS findings(
  author_member TEXT NOT NULL DEFAULT '', review_decision TEXT NOT NULL DEFAULT '',
  review_reason TEXT NOT NULL DEFAULT '', duplicate_of INTEGER NOT NULL DEFAULT 0,
  withdrawn_reason TEXT NOT NULL DEFAULT '', withdrawn_at INTEGER, updated INTEGER,
- source TEXT NOT NULL DEFAULT 'manual',
+ source TEXT NOT NULL DEFAULT 'manual', related_ids TEXT NOT NULL DEFAULT '[]',
  UNIQUE(project_id,title,path,line)
 );
 CREATE TABLE IF NOT EXISTS knowledge(

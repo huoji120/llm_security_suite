@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,6 +107,51 @@ func submitFindingCall(t *testing.T, a *App, tid int64, member, callID, args str
 		t.Fatal(err, h[len(h)-1].Content)
 	}
 	return out
+}
+
+func TestFindingRelatedIDsPersisted(t *testing.T) {
+	a, _, _, cleanup := findingTestSetup(t)
+	defer cleanup()
+
+	out := submitFindingCall(t, a, 1, "子 Agent 01", "r1", findingArgsA)
+	if out["submitted"] != true {
+		t.Fatal(out)
+	}
+	second := `{"title":"[链路组件] 验证码仅前端校验","severity":"low","path":"login.js","line":10,"cause":"图形验证码校验只发生在前端","chain":"本条为已有漏洞 #1 利用链的必要环节：绕过验证码后可批量尝试 SQL 注入获取账户","evidence":"login.js:10 if (captchaOk) submit()","related_ids":[1]}`
+	out2 := submitFindingCall(t, a, 1, "子 Agent 01", "r2", second)
+	if out2["submitted"] != true || out2["id"] != float64(2) {
+		t.Fatal(out2)
+	}
+	var stored string
+	if err := a.db.QueryRow(`SELECT related_ids FROM findings WHERE id=2`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "[1]" {
+		t.Fatalf("related_ids = %q, want [1]", stored)
+	}
+	// The first finding must list no relations.
+	var empty string
+	if err := a.db.QueryRow(`SELECT related_ids FROM findings WHERE id=1`).Scan(&empty); err != nil || empty != "[]" {
+		t.Fatal(empty, err)
+	}
+	// Agent-facing review payload and list_findings both expose related_ids.
+	_, rows, err := a.loadFindingsForReview(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, r := range rows {
+		id, _ := r["id"].(int64)
+		if id == 2 {
+			found = true
+			if s, ok := r["related_ids"].(fmt.Stringer); !ok || s.String() != "[1]" {
+				t.Fatalf("review payload related_ids = %#v", r["related_ids"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("finding 2 missing from review payload")
+	}
 }
 
 func TestFindingSubmitReviewWithdrawAndNotify(t *testing.T) {
