@@ -17,6 +17,7 @@ type Finding struct {
 	Recommendation string  `json:"recommendation"`
 	CWE            string  `json:"cwe,omitempty"`
 	RelatedIDs     []int64 `json:"related_ids,omitempty"`
+	Exploit        string  `json:"exploit,omitempty"`
 }
 
 type reportFindingArgs struct {
@@ -29,6 +30,7 @@ type reportFindingArgs struct {
 	Recommendation string  `json:"recommendation"`
 	CWE            string  `json:"cwe"`
 	RelatedIDs     []int64 `json:"related_ids,omitempty"`
+	Exploit        string  `json:"exploit,omitempty"`
 }
 
 type endAuditArgs struct {
@@ -71,6 +73,7 @@ func (r *Registry) reportFinding(raw json.RawMessage) Result {
 		Recommendation: args.Recommendation,
 		CWE:            args.CWE,
 		RelatedIDs:     args.RelatedIDs,
+		Exploit:        args.Exploit,
 	}
 	r.findings = append(r.findings, finding)
 	return Result{OK: true, Data: finding, Message: "finding recorded"}

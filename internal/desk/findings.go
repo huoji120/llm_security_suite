@@ -26,6 +26,7 @@ type findingDraft struct {
 	Impact         string  `json:"impact,omitempty"`
 	Recommendation string  `json:"recommendation,omitempty"`
 	RelatedIDs     []int64 `json:"related_ids,omitempty"`
+	Exploit        string  `json:"exploit,omitempty"`
 }
 
 func (d *findingDraft) validate() error {
@@ -47,8 +48,8 @@ func (d *findingDraft) validate() error {
 	if len(d.CWE) > 120 || !text(d.Cause, 12000) || !text(d.Chain, 16000) || !text(d.Evidence, 16000) {
 		return invalid("必须写清漏洞成因 cause、影响链路 chain 和证据 evidence")
 	}
-	if len(d.Impact) > 8000 || len(d.Recommendation) > 8000 {
-		return invalid("影响或修复建议过长")
+	if len(d.Impact) > 8000 || len(d.Recommendation) > 8000 || len(d.Exploit) > 16000 {
+		return invalid("影响、修复建议或 PoC 过长")
 	}
 	if len(d.RelatedIDs) > 10 {
 		return invalid("related_ids 最多关联 10 条已有漏洞")
@@ -325,6 +326,7 @@ func (a *App) loadFindingsForReview(tid int64) (int64, []row, error) {
 	for _, r := range rows {
 		r["cause"] = clip(strOf(r["cause"]), 400)
 		r["chain"] = clip(strOf(r["chain"]), 400)
+		r["exploit"] = clip(strOf(r["exploit"]), 400)
 		r["related_ids"] = json.RawMessage(strOf(r["related_ids"]))
 	}
 	return project, rows, nil
@@ -352,8 +354,8 @@ func insertFinding(tx *sql.Tx, project, tid int64, author string, draft findingD
 	if err != nil {
 		return row{}, err
 	}
-	res, err := tx.Exec(`INSERT INTO findings(project_id,title,severity,path,line,evidence,recommendation,impact,cwe,cause,chain,author_task,author_member,review_decision,review_reason,source,state,related_ids,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,unixepoch())`,
-		project, draft.Title, sev, draft.Path, draft.Line, draft.Evidence, draft.Recommendation, draft.Impact, draft.CWE, draft.Cause, draft.Chain, tid, author, "accept", review.Reason, "agent", string(related))
+	res, err := tx.Exec(`INSERT INTO findings(project_id,title,severity,path,line,evidence,recommendation,impact,cwe,cause,chain,author_task,author_member,review_decision,review_reason,source,state,related_ids,exploit,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,unixepoch())`,
+		project, draft.Title, sev, draft.Path, draft.Line, draft.Evidence, draft.Recommendation, draft.Impact, draft.CWE, draft.Cause, draft.Chain, tid, author, "accept", review.Reason, "agent", string(related), draft.Exploit)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +424,7 @@ func (a *App) listProjectFindings(tx *sql.Tx, project int64, severity string, pa
 	if err := tx.QueryRow(`SELECT count(*) FROM findings WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, err
 	}
-	rows, err := query(tx, `SELECT id,title,severity,state,path,line,cwe,cause,chain,evidence,impact,recommendation,author_task,author_member,review_decision,review_reason,duplicate_of,withdrawn_reason,withdrawn_at,created,updated,related_ids FROM findings WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, perPage, (page-1)*perPage)...)
+	rows, err := query(tx, `SELECT id,title,severity,state,path,line,cwe,cause,chain,evidence,impact,recommendation,author_task,author_member,review_decision,review_reason,duplicate_of,withdrawn_reason,withdrawn_at,created,updated,related_ids,exploit FROM findings WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`, append(args, perPage, (page-1)*perPage)...)
 	if err != nil {
 		return nil, err
 	}

@@ -117,22 +117,25 @@ func TestFindingRelatedIDsPersisted(t *testing.T) {
 	if out["submitted"] != true {
 		t.Fatal(out)
 	}
-	second := `{"title":"[链路组件] 验证码仅前端校验","severity":"low","path":"login.js","line":10,"cause":"图形验证码校验只发生在前端","chain":"本条为已有漏洞 #1 利用链的必要环节：绕过验证码后可批量尝试 SQL 注入获取账户","evidence":"login.js:10 if (captchaOk) submit()","related_ids":[1]}`
+	second := `{"title":"[链路组件] 验证码仅前端校验","severity":"low","path":"login.js","line":10,"cause":"图形验证码校验只发生在前端","chain":"本条为已有漏洞 #1 利用链的必要环节：绕过验证码后可批量尝试 SQL 注入获取账户","evidence":"login.js:10 if (captchaOk) submit()","related_ids":[1],"exploit":"POST /login HTTP/1.1\r\nHost: target\r\n\r\ncaptcha=0000&user=admin"}`
 	out2 := submitFindingCall(t, a, 1, "子 Agent 01", "r2", second)
 	if out2["submitted"] != true || out2["id"] != float64(2) {
 		t.Fatal(out2)
 	}
-	var stored string
-	if err := a.db.QueryRow(`SELECT related_ids FROM findings WHERE id=2`).Scan(&stored); err != nil {
+	var stored, exploit string
+	if err := a.db.QueryRow(`SELECT related_ids,exploit FROM findings WHERE id=2`).Scan(&stored, &exploit); err != nil {
 		t.Fatal(err)
 	}
 	if stored != "[1]" {
 		t.Fatalf("related_ids = %q, want [1]", stored)
 	}
-	// The first finding must list no relations.
-	var empty string
-	if err := a.db.QueryRow(`SELECT related_ids FROM findings WHERE id=1`).Scan(&empty); err != nil || empty != "[]" {
-		t.Fatal(empty, err)
+	if !strings.Contains(exploit, "POST /login HTTP/1.1") {
+		t.Fatalf("exploit = %q", exploit)
+	}
+	// The first finding must list no relations and no PoC.
+	var empty, emptyExp string
+	if err := a.db.QueryRow(`SELECT related_ids,exploit FROM findings WHERE id=1`).Scan(&empty, &emptyExp); err != nil || empty != "[]" || emptyExp != "" {
+		t.Fatal(empty, emptyExp, err)
 	}
 	// Agent-facing review payload and list_findings both expose related_ids.
 	_, rows, err := a.loadFindingsForReview(1)

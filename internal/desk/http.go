@@ -83,6 +83,7 @@ func (a *App) Handler(site fs.FS, auth *WebAuth) http.Handler {
 		"POST /api/projects/{id}/agents":        a.saveAgentPolicy,
 		"POST /api/projects/{id}/bind":          a.bindProject,
 		"GET /api/projects/{id}/findings":       a.findings, "POST /api/projects/{id}/findings": a.importFindings,
+		"GET /api/findings":       a.allFindings,
 		"POST /api/findings/{id}": a.transition, "GET /api/knowledge": a.knowledge, "POST /api/knowledge": a.note,
 		"POST /api/knowledge/{id}": a.moderate, "POST /api/knowledge/batch": a.batchKnowledge, "POST /api/knowledge/delete": a.deleteKnowledge,
 		"POST /api/projects/{id}/automation": a.automation, "POST /api/projects/{id}/pull": a.pullProject,
@@ -295,6 +296,22 @@ func (a *App) detail(r *http.Request) (any, error) {
 }
 func (a *App) findings(r *http.Request) (any, error) {
 	return query(a.db, `SELECT * FROM findings WHERE project_id=? ORDER BY id DESC`, id(r))
+}
+
+// allFindings groups every project's findings for the aggregated 漏洞管理 view.
+func (a *App) allFindings(r *http.Request) (any, error) {
+	projects, err := query(a.db, `SELECT id,name FROM projects ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range projects {
+		rows, err := query(a.db, `SELECT * FROM findings WHERE project_id=? ORDER BY id DESC`, p["id"])
+		if err != nil {
+			return nil, err
+		}
+		p["findings"] = rows
+	}
+	return projects, nil
 }
 
 type findingImport struct {

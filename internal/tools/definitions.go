@@ -115,7 +115,7 @@ func Definitions() []llm.ToolDefinition {
 		definition("flow_review_delete", "删除已闭环、已转为漏洞或不再需要展示的临时 flow；名称不存在会报错。", `{"type":"object","properties":{"name":{"type":"string","minLength":1,"description":"既有 flow 名称。"}},"required":["name"]}`),
 		definition("review_state", "查看待办、项目笔记、文件/变量/flow 排查及漏洞状态；结束前检查实际覆盖。", `{"type":"object","properties":{"limit":{"type":"integer","description":"文件、变量、flow 三类各自最多条目数；省略或非正数为 80；不截断待办和漏洞。"}}}`),
 		definition("project_note_update", "替换完整项目级中文工作笔记，详细维护架构、认证鉴权、攻击面、状态流、文件角色、证据与待确认问题，而非仅写摘要。", `{"type":"object","properties":{"note":{"type":"string","minLength":1,"description":"完整笔记正文；替换旧笔记，不是追加。"}},"required":["note"]}`),
-		definition("report_finding", "提交高置信度漏洞；团队按 FIFO 排队串行去重审核和写入。提交者等待结果，重复则返回 existing_key 而不新增；审核不确定或失败不登记。先补全证据并参考 verify_finding。", `{"type":"object","properties":{
+		definition("report_finding", "提交高置信度漏洞；团队按 FIFO 排队串行去重审核和写入。提交者等待结果，重复则返回 existing_key 而不新增；审核不确定或失败不登记。先补全证据并参考 verify_finding；尽量附 exploit（Burp 发包 PoC）。", `{"type":"object","properties":{
 			"severity":{"type":"string","description":"按系统严重性分级选择 critical/high/medium/low；省略或空值默认为 medium。"},
 			"title":{"type":"string","minLength":1,"description":"中文漏洞标题。"},
 			"path":{"type":"string","minLength":1,"description":"主要证据所在文件路径。"},
@@ -124,7 +124,8 @@ func Definitions() []llm.ToolDefinition {
 			"impact":{"type":"string","description":"可证明的实际安全影响。"},
 			"recommendation":{"type":"string","description":"针对根因的中文修复建议。"},
 			"cwe":{"type":"string","description":"CWE 标识，可省略。"},
-			"related_ids":{"type":"array","items":{"type":"integer"},"description":"与本漏洞组成利用链的已有漏洞编号列表；无关联可省略。"}
+			"related_ids":{"type":"array","items":{"type":"integer"},"description":"与本漏洞组成利用链的已有漏洞编号列表；无关联可省略。"},
+			"exploit":{"type":"string","description":"可直接复用的 PoC/EXP：Burp 报文（含完整 HTTP 请求头与体，替换目标为实际地址）、curl 命令或利用脚本。"}
 		},"required":["title","path","evidence"]}`),
 	}
 }
