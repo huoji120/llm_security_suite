@@ -1,0 +1,20 @@
+# 服务端镜像（管理端 + 容器内回环代理）。构建前先执行：
+#   npm --prefix web ci
+#   npm --prefix web run build
+#   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o review-desk-linux .
+FROM alpine:latest
+
+RUN apk add --no-cache socat
+
+COPY review-desk-linux /app/review-desk
+COPY prompts /app/prompts
+
+WORKDIR /app
+ENV REVIEW_DATA=/data
+ENV REVIEW_NO_BROWSER=1
+ENV LLS_PROXY_PORT=8080
+
+# 管理端按 README 只监听 127.0.0.1 的配置端口；容器内 socat 绑定 0.0.0.0，
+# 把宿主机映射进来的请求转发到该回环地址。这样同源检查与回环来源检查仍成立。
+EXPOSE 8080
+CMD ["/bin/sh", "-c", "APP_PORT=$(sed -n 's/^port:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' server.yaml | head -n1); socat TCP-LISTEN:${LLS_PROXY_PORT:-8080},fork,reuseaddr,bind=0.0.0.0 TCP:127.0.0.1:${APP_PORT:-7420} & exec /app/review-desk"]

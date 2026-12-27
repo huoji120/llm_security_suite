@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -331,6 +332,25 @@ export function Models({ state, refresh }: Props) {
               <Field label="API Key">
                 <Input type="password" name="key" required autoComplete="off" />
               </Field>
+            </Form>
+            <Form
+              title="删除模型"
+              description={`${m.name} · ${m.model}。已有任务使用过的模型不能删除；删除后相关项目需要重新选择模型。`}
+              submit="确认删除"
+              trigger={
+                <Button variant="outline" size="sm">
+                  <Trash2 />
+                  删除
+                </Button>
+              }
+              onSave={async () => {
+                await api("models/delete", { id: m.id, confirm: true });
+                refresh();
+              }}
+            >
+              <p className="text-sm text-muted-foreground">
+                确认删除 {m.name}？此操作不可撤销。
+              </p>
             </Form>
           </ItemActions>
         </Item>

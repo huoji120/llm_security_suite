@@ -16,7 +16,7 @@ import (
 )
 
 func (a *App) listSessions(_ *http.Request) (any, error) {
-	list, err := query(a.db, `SELECT 'web' kind,t.id task_id,'review-'||t.id||'.json' file,t.state,p.name project,m.model,t.used,t.tokens,t.calls_used,t.calls_limit,t.minutes,t.infinite,
+	list, err := query(a.db, `SELECT 'web' kind,t.id task_id,'review-'||t.id||'.json' file,t.state,p.name project,m.model,t.model_id,t.used,t.tokens,t.calls_used,t.calls_limit,t.minutes,t.infinite,t.detail,
  coalesce(t.finished,t.started,t.created) updated,(SELECT count(*) FROM members x WHERE x.task_id=t.id AND x.state='running' AND t.state='running') running
  FROM tasks t JOIN projects p ON p.id=t.project_id JOIN models m ON m.id=t.model_id WHERE t.session_hash!='' AND p.source_type!='network' AND t.module!='guardian' ORDER BY t.id DESC`)
 	if err != nil {
@@ -162,13 +162,42 @@ func (a *App) resumeSession(r *http.Request) (any, error) {
 	if doc.Parts > 0 && doc.Digest == "" {
 		return nil, invalid("旧客户端未提供源码指纹，无法安全续跑")
 	}
+	// An explicit model switch overrides the stored checkpoint binding: the
+	// task row moves to the new model while the conversation history is kept.
+	switchID := int64(0)
+	var switchEnv string
+	var switchKey bool
+	if v.Model != nil && *v.Model > 0 {
+		if err := a.db.QueryRow(`SELECT id,key_env,api_key!='' FROM models WHERE id=?`, *v.Model).Scan(&switchID, &switchEnv, &switchKey); err != nil {
+			return nil, invalid("要切换到的模型不存在")
+		}
+		var current int64
+		if err := a.db.QueryRow(`SELECT model_id FROM tasks WHERE id=?`, tid).Scan(&current); err != nil {
+			return nil, err
+		}
+		if switchID == current {
+			return nil, invalid("新模型与当前模型相同")
+		}
+	}
 	var cid, used, callsUsed, callsLimit int64
 	var env, model string
 	var key bool
 	var src wire.Source
 	err = a.db.QueryRow(`SELECT t.client_id,t.used,t.calls_used,t.calls_limit,p.source,p.source_type,p.branch,p.directory,m.model,m.key_env,m.api_key!='' FROM tasks t JOIN projects p ON p.id=t.project_id AND p.client_id=t.client_id JOIN online_projects o ON o.id=p.id JOIN clients c ON c.id=t.client_id AND c.conversation_api JOIN models m ON m.id=t.model_id WHERE t.id=? AND (t.state IN ('paused','failed','cancelled','interrupted','budget') OR (t.state='completed' AND ?))`, tid, doc.SummaryDone).Scan(&cid, &used, &callsUsed, &callsLimit, &src.Name, &src.Type, &src.Branch, &src.Directory, &model, &env, &key)
-	if err != nil || doc.Client != cid || doc.Model != model || doc.Source != src {
+	if err != nil || doc.Client != cid || (switchID == 0 && doc.Model != model) || doc.Source != src {
 		return nil, invalid("请确认原客户端在线且已更新重启，项目和模型未变更，且有可继续的会话")
+	}
+	if switchID != 0 {
+		var newName string
+		if err := a.db.QueryRow(`SELECT model FROM models WHERE id=?`, switchID).Scan(&newName); err != nil {
+			return nil, err
+		}
+		// The checkpoint file and the task row both carry the old binding;
+		// rewrite them together so the later restore accepts the new model.
+		if err := a.rewriteCheckpointModel(tid, newName, switchID); err != nil {
+			return nil, err
+		}
+		env, key = switchEnv, switchKey
 	}
 	if !key && os.Getenv(env) == "" {
 		return nil, invalid("请先配置模型密钥")

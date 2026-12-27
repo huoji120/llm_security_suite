@@ -21,6 +21,7 @@ type settings struct {
 	Tokens   *int64
 	Calls    *int
 	Infinite *bool `json:"infinite"`
+	Model    *int64
 }
 type job struct {
 	settings

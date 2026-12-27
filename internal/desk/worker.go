@@ -140,7 +140,7 @@ func (a *App) recordLocked(cid int64, s wire.Submission) (wire.Assignment, error
 		if _, err := a.db.Exec(`UPDATE clients SET last_seen=0 WHERE id=?`, cid); err != nil {
 			return empty, err
 		}
-		return empty, a.interruptLocked(cid, "客户端离线")
+		return empty, a.interruptLocked(cid, "客户端离线（请确认客户端已启动并连接本管理端）")
 	}
 	if s.Event == "next" {
 		if run != nil || !text(s.Name, 120) || len(s.Catalog) > 100 || s.Catalog == nil || (s.Platform != "windows" && s.Platform != "linux" && s.Platform != "darwin") {
@@ -546,7 +546,7 @@ func (a *App) expire() {
 			}
 			var live bool
 			if err := a.db.QueryRow(`SELECT enabled AND last_seen>=unixepoch()-30 FROM clients WHERE id=?`, cid).Scan(&live); err == nil && !live {
-				_ = a.interruptLocked(cid, "客户端心跳超时")
+				_ = a.interruptLocked(cid, "客户端心跳超时（请确认客户端进程仍在运行、网络可达管理端）")
 			}
 		}
 		a.mu.Unlock()

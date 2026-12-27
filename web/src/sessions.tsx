@@ -29,7 +29,7 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { api, time, type FindingCounts } from "./api";
+import { api, labels, time, type FindingCounts } from "./api";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AgentChat, ContinueTask } from "./agent-chat";
 import {
@@ -56,10 +56,27 @@ type Entry = {
   minutes?: number;
   infinite?: number;
   model?: string;
+  model_id?: number;
+  detail?: string;
   updated: number;
   size?: number;
   finding_counts?: FindingCounts;
 };
+
+// Paused tasks split into a normal stop (budget reached — expected, just
+// continue) and an abnormal interruption (source check, offline client — the
+// detail text says what to fix). Badge tone follows the split.
+const budgetStates = ["budget", "completed", "cancelled"];
+export function pauseTone(v: Entry): string {
+  if (!budgetStates.includes(v.state) && v.state !== "paused") return v.state;
+  if (v.state === "budget") return "budget";
+  return v.state === "paused" && v.detail ? "paused-warn" : "paused";
+}
+export function pauseLabel(v: Entry): string | undefined {
+  if (v.state === "budget") return labels.budget;
+  if (v.state !== "paused") return undefined;
+  return v.detail ? "已暂停 · 需处理" : "已暂停";
+}
 type Member = {
   nickname?: string;
   model?: string;
@@ -736,7 +753,7 @@ export function Sessions({
                   />
                 </TableCell>
                 <TableCell>
-                  <Status value={v.state} />
+                  <Status value={pauseTone(v)} label={pauseLabel(v)} />
                 </TableCell>
                 <TableCell>
                   <div className="font-medium">
@@ -746,6 +763,11 @@ export function Sessions({
                   <FieldDescription className="break-all">
                     {v.file}
                   </FieldDescription>
+                  {v.state === "paused" && v.detail && (
+                    <FieldDescription className="mt-1 break-all text-orange-600 dark:text-orange-400">
+                      {v.detail}
+                    </FieldDescription>
+                  )}
                 </TableCell>
                 <TableCell>{v.model || "—"}</TableCell>
                 <TableCell>
@@ -787,6 +809,7 @@ export function Sessions({
                           used: v.used || 0,
                           tokens: v.tokens ?? 0,
                           minutes: v.minutes ?? 0,
+                          model_id: v.model_id ?? 0,
                           infinite: v.infinite ?? 0,
                         }}
                         refresh={() => {

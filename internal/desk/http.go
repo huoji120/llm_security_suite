@@ -49,7 +49,7 @@ func (a *App) Handler(site fs.FS, auth *WebAuth) http.Handler {
 		"GET /api/prompts":   a.prompts, "POST /api/prompts": a.savePrompt,
 		"GET /api/state": a.state, "POST /api/models": a.model, "POST /api/projects": a.project,
 		"POST /api/models/discover": a.discover, "POST /api/models/{id}/parameters": a.saveParameters,
-		"POST /api/models/test": a.testModel,
+		"POST /api/models/test": a.testModel, "POST /api/models/delete": a.deleteModel,
 		"GET /api/python-tools": a.pythonTools, "POST /api/python-tools": a.pythonTools, "POST /api/python-tools/delete": a.deletePython,
 		"GET /api/settings/context":        a.contextSettings,
 		"POST /api/settings/context":       a.contextSettings,
@@ -207,6 +207,52 @@ func (a *App) model(r *http.Request) (any, error) {
 	}
 	err = a.db.QueryRow(`INSERT INTO models(name,endpoint,model,protocol,effort,stream,key_env,api_key,max_output_tokens,max_context_tokens,temperature,top_p,continuation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, m.Name, base, m.Model, m.Protocol, m.Effort, m.Stream, m.Env, m.Key, *m.Output, *m.Context, *m.Temperature, *m.TopP, m.Protocol == "responses" && continuation).Scan(&mid)
 	return row{"id": mid}, err
+}
+
+// Deleting a model keeps historical task records readable: tasks store
+// model_id without a cascade, so a model still referenced by any task cannot
+// be removed. Live project bindings are cleared instead of blocking.
+func (a *App) deleteModel(r *http.Request) (any, error) {
+	var v struct {
+		ID      int64
+		Confirm bool
+	}
+	if decode(r, &v) != nil || v.ID <= 0 || !v.Confirm {
+		return nil, invalid("请确认要删除的模型")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, run := range a.runs {
+		if run.allowed[v.ID].model != nil {
+			return nil, invalid("模型正被运行中的任务使用，请先停止任务")
+		}
+	}
+	var tasks int64
+	if err := a.db.QueryRow(`SELECT count(*) FROM tasks WHERE model_id=?`, v.ID).Scan(&tasks); err != nil {
+		return nil, err
+	}
+	if tasks > 0 {
+		return nil, invalid("已有任务使用过此模型，暂不能删除；可新建模型替代")
+	}
+	return true, transaction(a.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM inline_support WHERE model_id=?`, v.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE dream_config SET model_id=NULL WHERE model_id=?`, v.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE projects SET model_id=NULL WHERE model_id=?`, v.ID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM models WHERE id=?`, v.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
+			return invalid("模型不存在")
+		}
+		return nil
+	})
 }
 func (a *App) unlock(r *http.Request) (any, error) {
 	var v struct{ Key string }

@@ -1,0 +1,20 @@
+name: llm-security-suite
+
+services:
+  review-desk:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    image: llm-security-suite-server:local
+    init: true
+    restart: unless-stopped
+    environment:
+      LLS_PROXY_PORT: "${LLS_PROXY_PORT:-8080}"
+    ports:
+      # 宿主机仅在本机回环暴露，保持“管理端只监听本机”的边界
+      - "127.0.0.1:${LLS_HOST_PORT:-7420}:${LLS_PROXY_PORT:-8080}"
+    volumes:
+      # 登录配置：修改 server.yaml 后重启容器生效
+      - ./server.yaml:/app/server.yaml:ro
+      # 本地数据目录：SQLite、会话、工作记忆
+      - ./data:/data
