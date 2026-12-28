@@ -139,6 +139,8 @@ func Open(parent context.Context, dir, initialPrompt string) (*App, error) {
 			{"guardian_alerts", "project_id", "INTEGER NOT NULL DEFAULT 0"},
 			{"guardian_memory", "project_id", "INTEGER NOT NULL DEFAULT 0"},
 			{"guardian_forum_topics", "project_id", "INTEGER NOT NULL DEFAULT 0"},
+			{"findings", "related_ids", "TEXT NOT NULL DEFAULT '[]'"},
+			{"findings", "exploit", "TEXT NOT NULL DEFAULT ''"},
 		} {
 			var exists bool
 			if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)`, col.table, col.name).Scan(&exists); e != nil {

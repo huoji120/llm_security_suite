@@ -6,27 +6,31 @@ import (
 )
 
 type Finding struct {
-	ID             int    `json:"id"`
-	Key            string `json:"finding_key,omitempty"`
-	Severity       string `json:"severity"`
-	Title          string `json:"title"`
-	Path           string `json:"path"`
-	Line           int    `json:"line,omitempty"`
-	Evidence       string `json:"evidence"`
-	Impact         string `json:"impact"`
-	Recommendation string `json:"recommendation"`
-	CWE            string `json:"cwe,omitempty"`
+	ID             int     `json:"id"`
+	Key            string  `json:"finding_key,omitempty"`
+	Severity       string  `json:"severity"`
+	Title          string  `json:"title"`
+	Path           string  `json:"path"`
+	Line           int     `json:"line,omitempty"`
+	Evidence       string  `json:"evidence"`
+	Impact         string  `json:"impact"`
+	Recommendation string  `json:"recommendation"`
+	CWE            string  `json:"cwe,omitempty"`
+	RelatedIDs     []int64 `json:"related_ids,omitempty"`
+	Exploit        string  `json:"exploit,omitempty"`
 }
 
 type reportFindingArgs struct {
-	Severity       string `json:"severity"`
-	Title          string `json:"title"`
-	Path           string `json:"path"`
-	Line           int    `json:"line"`
-	Evidence       string `json:"evidence"`
-	Impact         string `json:"impact"`
-	Recommendation string `json:"recommendation"`
-	CWE            string `json:"cwe"`
+	Severity       string  `json:"severity"`
+	Title          string  `json:"title"`
+	Path           string  `json:"path"`
+	Line           int     `json:"line"`
+	Evidence       string  `json:"evidence"`
+	Impact         string  `json:"impact"`
+	Recommendation string  `json:"recommendation"`
+	CWE            string  `json:"cwe"`
+	RelatedIDs     []int64 `json:"related_ids,omitempty"`
+	Exploit        string  `json:"exploit,omitempty"`
 }
 
 type endAuditArgs struct {
@@ -68,6 +72,8 @@ func (r *Registry) reportFinding(raw json.RawMessage) Result {
 		Impact:         args.Impact,
 		Recommendation: args.Recommendation,
 		CWE:            args.CWE,
+		RelatedIDs:     args.RelatedIDs,
+		Exploit:        args.Exploit,
 	}
 	r.findings = append(r.findings, finding)
 	return Result{OK: true, Data: finding, Message: "finding recorded"}

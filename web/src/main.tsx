@@ -806,7 +806,7 @@ function App() {
                         value={String(page === "tasks" ? pid : p)}
                         onValueChange={(v) => open(Number(v), page)}
                         options={[
-                          ...(page === "tasks"
+                          ...((page === "tasks" || page === "findings")
                             ? [["0", "全部项目"] as const]
                             : []),
                           ...state.projects.map(

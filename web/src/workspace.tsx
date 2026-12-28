@@ -617,20 +617,42 @@ export function TaskPage({
 const statuses = ["open", "fixed", "dismissed", "accepted", "withdrawn"].map(
   (v) => [v, labels[v]] as const,
 );
+type ProjectGroup = {
+  id: number;
+  name: string;
+  findings: Finding[];
+};
+
 export function Findings({ pid, revision, refresh }: Live & { pid: number }) {
-  const { data, error } = useData<Finding[]>(
-    pid ? `projects/${pid}/findings` : "",
+  const grouped = pid === 0;
+  const groupsData = useData<ProjectGroup[]>(
+    grouped ? "findings" : "",
+    revision,
+  ).data;
+  const single = useData<Finding[]>(
+    grouped ? "" : `projects/${pid}/findings`,
     revision,
   );
   const [filter, set] = useState("all");
   const [msg, report] = useState("");
   const [failure, fail] = useState("");
-  const list = (data ?? []).filter(
-    (f) => filter === "all" || f.state === filter,
-  );
+  const data = grouped ? undefined : single.data;
+  const error = grouped ? undefined : single.error;
+  const groups = (grouped ? (groupsData ?? []) : []).map((g) => ({
+    ...g,
+    findings: g.findings.filter((f) => filter === "all" || f.state === filter),
+  }));
+  const list = grouped
+    ? []
+    : (single.data ?? []).filter(
+        (f) => filter === "all" || f.state === filter,
+      );
   const paged = usePagination(list, 20, `${pid}:${filter}`);
-  if (!pid) return <Empty>请先创建项目</Empty>;
-  if (!data) return <Loading error={error} />;
+  const projectCount = groups.length;
+  if (grouped && projectCount === 0 && data)
+    return <Empty>暂无项目或漏洞</Empty>;
+  if (!grouped && !pid) return <Empty>请先创建项目</Empty>;
+  if (grouped ? !data : !single.data) return <Loading error={error} />;
   async function save(items: unknown) {
     const r = await api<{ count: number }>(`projects/${pid}/findings`, items);
     report(`新增 ${r.count} 条，重复项已跳过`);
@@ -721,136 +743,208 @@ export function Findings({ pid, revision, refresh }: Live & { pid: number }) {
         </CardDescription>
       </div>
       {failure && <Failure>{failure}</Failure>}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {[
-              "编号",
-              "等级",
-              "漏洞标题",
-              "位置",
-              "CWE",
-              "处理状态",
-              "操作",
-            ].map((title) => (
-              <TableHead key={title}>{title}</TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {!list.length && (
-            <TableRow>
-              <TableCell
-                colSpan={7}
-                className="h-32 text-center text-muted-foreground"
-              >
-                没有符合条件的漏洞记录
-              </TableCell>
-            </TableRow>
-          )}
-          {paged.rows.map((f) => (
-            <TableRow key={f.id}>
-              <TableCell className="text-muted-foreground">#{f.id}</TableCell>
-              <TableCell>
-                <Status value={f.severity} />
-              </TableCell>
-              <TableCell className="max-w-sm min-w-44 font-medium whitespace-normal wrap-anywhere">
-                {f.title}
-              </TableCell>
-              <TableCell className="max-w-md min-w-40 font-mono text-xs whitespace-normal wrap-anywhere">
-                {f.path || "—"}
-                {f.line ? `:${f.line}` : ""}
-              </TableCell>
-              <TableCell>{f.cwe || "—"}</TableCell>
-              <TableCell>
-                <Choice
-                  className="h-8! w-28"
-                  label="处理状态"
-                  value={f.state}
-                  options={statuses}
-                  onValueChange={async (value) => {
-                    try {
-                      fail("");
-                      await api(`findings/${f.id}`, { state: value });
-                      refresh();
-                    } catch (err) {
-                      fail(String(err));
-                    }
-                  }}
+      {grouped ? (
+        groups.map(
+          (g) =>
+            g.findings.length > 0 && (
+              <div key={g.id} className="mt-4 first:mt-0">
+                <CardTitle className="mb-2 flex items-center gap-2">
+                  {g.name}
+                  <span className="text-sm font-normal text-muted-foreground">
+                    {g.findings.length} 条
+                  </span>
+                </CardTitle>
+                <FindingsTable
+                  list={g.findings}
+                  refresh={refresh}
+                  fail={fail}
+                  empty={false}
                 />
-              </TableCell>
-              <TableCell>
-                <Dialog>
-                  <DialogTrigger asChild>
-                    <Button variant="outline" size="sm">
-                      查看详情
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
-                    <DialogHeader>
-                      <DialogTitle className="wrap-anywhere">
-                        {f.title}
-                      </DialogTitle>
-                      <DialogDescription className="wrap-anywhere">
-                        {f.cwe} {f.path}
-                        {f.line ? `:${f.line}` : ""}
-                      </DialogDescription>
-                    </DialogHeader>
-                    <div className="flex items-center gap-2">
-                      <Status value={f.severity} />
-                      <Status value={f.state} />
-                    </div>
-                    <FieldDescription>
-                      {f.author_task
-                        ? `提交者：${f.author_member || "Agent"}（任务 #${f.author_task}）`
-                        : "人工登记或导入"}
-                      {f.review_decision ? ` · 审核裁决：${f.review_decision}` : ""}
-                      {f.source ? ` · 来源：${f.source}` : ""}
-                    </FieldDescription>
-                    {!!f.review_reason && (
-                      <FieldDescription>
-                        主模型审核：{f.review_reason}
-                      </FieldDescription>
-                    )}
-                    {!!f.withdrawn_reason && (
-                      <FieldDescription>
-                        撤回原因：{f.withdrawn_reason}
-                      </FieldDescription>
-                    )}
-                    {(
-                      [
-                        ["漏洞成因", f.cause || ""],
-                        ["影响链路", f.chain || ""],
-                        ["证据", f.evidence],
-                        ["影响", f.impact],
-                        ["修复建议", f.recommendation],
-                      ] as const
-                    ).map(
-                      ([label, text]) =>
-                        text && (
-                          <section className="grid min-w-0 gap-2" key={label}>
-                            <CardTitle>{label}</CardTitle>
-                            <ChatMarkdown text={text} />
-                          </section>
-                        ),
-                    )}
-                  </DialogContent>
-                </Dialog>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <Pagination
-        page={paged.page}
-        pages={paged.pages}
-        total={paged.total}
-        pageSize={paged.pageSize}
-        onPage={paged.setPage}
-      />
+              </div>
+            ),
+        )
+      ) : (
+        <FindingsTable
+          list={paged.rows}
+          refresh={refresh}
+          fail={fail}
+          empty={!list.length}
+        />
+      )}
+      {!grouped && (
+        <Pagination
+          page={paged.page}
+          pages={paged.pages}
+          total={paged.total}
+          pageSize={paged.pageSize}
+          onPage={paged.setPage}
+        />
+      )}
     </Panel>
   );
 }
+function FindingsTable({
+  list,
+  refresh,
+  fail,
+  empty,
+}: {
+  list: Finding[];
+  refresh: Refresh;
+  fail: (msg: string) => void;
+  empty: boolean;
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          {["编号", "等级", "漏洞标题", "位置", "CWE", "处理状态", "操作"].map(
+            (title) => (
+              <TableHead key={title}>{title}</TableHead>
+            ),
+          )}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {empty && (
+          <TableRow>
+            <TableCell
+              colSpan={7}
+              className="h-32 text-center text-muted-foreground"
+            >
+              没有符合条件的漏洞记录
+            </TableCell>
+          </TableRow>
+        )}
+        {list.map((f) => (
+          <TableRow key={f.id}>
+            <TableCell className="text-muted-foreground">#{f.id}</TableCell>
+            <TableCell>
+              <Status value={f.severity} />
+            </TableCell>
+            <TableCell className="max-w-sm min-w-44 font-medium whitespace-normal wrap-anywhere">
+              {f.title}
+            </TableCell>
+            <TableCell className="max-w-md min-w-40 font-mono text-xs whitespace-normal wrap-anywhere">
+              {f.path || "—"}
+              {f.line ? `:${f.line}` : ""}
+            </TableCell>
+            <TableCell>{f.cwe || "—"}</TableCell>
+            <TableCell>
+              <Choice
+                className="h-8! w-28"
+                label="处理状态"
+                value={f.state}
+                options={statuses}
+                onValueChange={async (value) => {
+                  try {
+                    fail("");
+                    await api(`findings/${f.id}`, { state: value });
+                    refresh();
+                  } catch (err) {
+                    fail(String(err));
+                  }
+                }}
+              />
+            </TableCell>
+            <TableCell>
+              <FindingDetail f={f} all={list} />
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function FindingDetail({ f, all }: { f: Finding; all: Finding[] }) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          查看详情
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="wrap-anywhere">{f.title}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {f.cwe} {f.path}
+            {f.line ? `:${f.line}` : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center gap-2">
+          <Status value={f.severity} />
+          <Status value={f.state} />
+        </div>
+        <FieldDescription>
+          {f.author_task
+            ? `提交者：${f.author_member || "Agent"}（任务 #${f.author_task}）`
+            : "人工登记或导入"}
+          {f.review_decision ? ` · 审核裁决：${f.review_decision}` : ""}
+          {f.source ? ` · 来源：${f.source}` : ""}
+        </FieldDescription>
+        {!!f.review_reason && (
+          <FieldDescription>主模型审核：{f.review_reason}</FieldDescription>
+        )}
+        {!!f.withdrawn_reason && (
+          <FieldDescription>撤回原因：{f.withdrawn_reason}</FieldDescription>
+        )}
+        {!!f.related_ids?.length && (
+          <section className="grid min-w-0 gap-2">
+            <CardTitle>组合链路</CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              {f.related_ids.map((rid, i) => {
+                const rel = all.find((x) => x.id === rid);
+                return (
+                  <span key={rid} className="flex items-center gap-2">
+                    {i > 0 && <span aria-hidden>→</span>}
+                    <span className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs">
+                      <Status value={rel?.severity || "info"} />
+                      <span className="font-medium">#{rid}</span>
+                      <span className="max-w-56 truncate">
+                        {rel ? rel.title : "（漏洞已删除）"}
+                      </span>
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+            <FieldDescription>
+              以上漏洞与本条组成组合利用链，按顺序串联评估整体影响。
+            </FieldDescription>
+          </section>
+        )}
+        {(
+          [
+            ["漏洞成因", f.cause || ""],
+            ["影响链路", f.chain || ""],
+            ["证据", f.evidence],
+            ["影响", f.impact],
+            ["修复建议", f.recommendation],
+          ] as const
+        ).map(
+          ([label, text]) =>
+            text && (
+              <section className="grid min-w-0 gap-2" key={label}>
+                <CardTitle>{label}</CardTitle>
+                <ChatMarkdown text={text} />
+              </section>
+            ),
+        )}
+        {f.exploit && (
+          <section className="grid min-w-0 gap-2">
+            <CardTitle>PoC / EXP（Burp 发包）</CardTitle>
+            <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre wrap-anywhere">
+              {f.exploit}
+            </pre>
+          </section>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function DreamSources({
   note,
   select,
